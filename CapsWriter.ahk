@@ -22,8 +22,6 @@ global serverPort := 0
 global serverPid := 0
 global clientPid := 0
 
-global serverHidden := true
-global clientHidden := true
 global startupHideCount := 0
 global serverReadyNotified := false
 global serverRetryCount := 0
@@ -38,7 +36,6 @@ global menuOnly := HasCommandLineArg("--menu-only")
 global serverLogCursor := 0
 global clientLogCursor := 0
 global systemMenu := ""
-global windowMenuRef := ""
 global textMenuRef := ""
 global fileMenuRef := ""
 global modeMenu := ""
@@ -102,18 +99,16 @@ EnsureAdmin()
 
 BuildTrayMenu()
 {
-  global systemMenu, windowMenuRef, textMenuRef, fileMenuRef, modeMenu
+  global systemMenu, textMenuRef, fileMenuRef, modeMenu
 
   Tray := A_TrayMenu
   Tray.Delete()
 
-  windowMenu := Menu()
   textMenu := Menu()
   fileMenu := Menu()
   systemMenu := Menu()
   modeMenu := Menu()
 
-  windowMenuRef := windowMenu
   textMenuRef := textMenu
   fileMenuRef := fileMenu
 
@@ -121,12 +116,6 @@ BuildTrayMenu()
   Tray.Add("■ 关闭软件", (*) => CloseBoth())
   Tray.Add("🔄 重启软件", (*) => RestartBoth())
   Tray.Add()
-
-  windowMenu.Add("👁 显示/隐藏 Server 黑窗", (*) => ToggleServerWindow())
-  windowMenu.Add("👁 显示/隐藏 Client 黑窗", (*) => ToggleClientWindow())
-  windowMenu.Add("🙈 隐藏两个黑窗", (*) => HideAllWindows())
-  windowMenu.Add("👀 显示两个黑窗", (*) => ShowAllWindows())
-  Tray.Add("🪟 窗口控制", windowMenu)
 
   textMenu.Add("📋 复制最近识别结果", (*) => CopyLastResult())
   textMenu.Add("📝 编辑上下文", (*) => EditContext())
@@ -148,11 +137,11 @@ BuildTrayMenu()
   fileMenu.Add("📝 编辑规则文件", (*) => EditFile("hot-rule.txt"))
   Tray.Add("📁 文件与配置", fileMenu)
 
-  systemMenu.Add("开机启动", Startup)
-  systemMenu.Add("桌面快捷方式", ShortCut)
-  systemMenu.Add("🔎 检查稳定版更新", (*) => CheckStableUpdate())
-  systemMenu.Add("暂停脚本", Stop)
-  Tray.Add("⚙ 系统选项", systemMenu)
+  systemMenu.Add("🚀 开机启动", Startup)
+  systemMenu.Add("🖥️ 桌面快捷方式", ShortCut)
+  systemMenu.Add("🔎 检查更新", (*) => CheckStableUpdate())
+  systemMenu.Add("⏸️ 暂停脚本", Stop)
+  Tray.Add("⚙️ 系统选项", systemMenu)
 
   Tray.Add()
 
@@ -489,9 +478,9 @@ RefreshShortcutChecks()
     return
 
   if FileExist(A_Startup "\\" scriptName ".lnk")
-    systemMenu.Check("开机启动")
+    systemMenu.Check("🚀 开机启动")
   if FileExist(A_Desktop "\\" scriptName ".lnk")
-    systemMenu.Check("桌面快捷方式")
+    systemMenu.Check("🖥️ 桌面快捷方式")
 }
 
 RunBoth()
@@ -709,14 +698,11 @@ GetClientStartupStatus()
 
 HideStartupWindows()
 {
-  global startupHideCount, serverName, clientName, serverHidden, clientHidden
+  global startupHideCount, serverName, clientName
   startupHideCount += 1
 
   HideExeWindows(serverName)
   HideExeWindows(clientName)
-  serverHidden := true
-  clientHidden := true
-
   if (startupHideCount >= 20)
     SetTimer(HideStartupWindows, 0)
 }
@@ -877,87 +863,12 @@ WaitForBothProcessesExit(timeoutMs := 5000)
   return (!ManagedProcessRunning("server") && !ManagedProcessRunning("client"))
 }
 
-ToggleServerWindow()
-{
-  global serverName, serverHidden
-  ToggleExeWindow(serverName, &serverHidden)
-}
-
-ToggleClientWindow()
-{
-  global clientName, clientHidden
-  ToggleExeWindow(clientName, &clientHidden)
-}
-
-ToggleExeWindow(exeName, &hiddenFlag)
-{
-  if !ProcessExist(exeName)
-    return
-
-  wins := WinGetList("ahk_exe " exeName)
-  if (wins.Length = 0)
-    return
-
-  hasVisible := false
-  for hwnd in wins
-  {
-    if DllCall("IsWindowVisible", "Ptr", hwnd, "Int")
-    {
-      hasVisible := true
-      break
-    }
-  }
-
-  for hwnd in wins
-  {
-    if hasVisible
-    {
-      DllCall("ShowWindow", "Ptr", hwnd, "Int", 0)
-      hiddenFlag := true
-    }
-    else
-    {
-      DllCall("ShowWindow", "Ptr", hwnd, "Int", 9)
-      DllCall("SetForegroundWindow", "Ptr", hwnd)
-      hiddenFlag := false
-    }
-  }
-}
-
-HideAllWindows()
-{
-  global serverName, clientName, serverHidden, clientHidden
-  HideExeWindows(serverName)
-  HideExeWindows(clientName)
-  serverHidden := true
-  clientHidden := true
-}
-
-ShowAllWindows()
-{
-  global serverName, clientName, serverHidden, clientHidden
-  ShowExeWindows(serverName)
-  ShowExeWindows(clientName)
-  serverHidden := false
-  clientHidden := false
-}
-
 HideExeWindows(exeName)
 {
   wins := WinGetList("ahk_exe " exeName)
   for hwnd in wins
   {
     DllCall("ShowWindow", "Ptr", hwnd, "Int", 0)
-  }
-}
-
-ShowExeWindows(exeName)
-{
-  wins := WinGetList("ahk_exe " exeName)
-  for hwnd in wins
-  {
-    DllCall("ShowWindow", "Ptr", hwnd, "Int", 9)
-    DllCall("SetForegroundWindow", "Ptr", hwnd)
   }
 }
 
@@ -1408,7 +1319,7 @@ Startup(ItemName, ItemPos, Menu)
   global scriptName, systemMenu
   lnk := A_Startup "\" scriptName ".lnk"
   if IsObject(systemMenu)
-    systemMenu.ToggleCheck("开机启动")
+    systemMenu.ToggleCheck("🚀 开机启动")
 
   if FileExist(lnk)
     FileDelete(lnk)
@@ -1421,7 +1332,7 @@ ShortCut(ItemName, ItemPos, Menu)
   global scriptName, systemMenu
   lnk := A_Desktop "\" scriptName ".lnk"
   if IsObject(systemMenu)
-    systemMenu.ToggleCheck("桌面快捷方式")
+    systemMenu.ToggleCheck("🖥️ 桌面快捷方式")
 
   if FileExist(lnk)
     FileDelete(lnk)
@@ -1433,7 +1344,7 @@ Stop(ItemName, ItemPos, Menu)
 {
   global systemMenu
   if IsObject(systemMenu)
-    systemMenu.ToggleCheck("暂停脚本")
+    systemMenu.ToggleCheck("⏸️ 暂停脚本")
   Suspend()
 }
 
