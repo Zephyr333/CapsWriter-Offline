@@ -4,11 +4,21 @@ logs/
 __pycache__/
 *.py[cod]
 
+# Personal recognition/diary output (for example 2026/07/*.md)
+[0-9][0-9][0-9][0-9]/
+
 # Bundled runtime and downloaded models
 internal/
 models/
 
+# Runtime-only llama.cpp binaries and generated junction contents
+core/server/engines/llama/bin/
+core/server/engines/*/inference/bin/
+
 # Compiled and packaged binaries
+build/
+dist/
+release/
 *.exe
 !CapsWriter.exe
 *.dll

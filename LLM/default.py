@@ -4,8 +4,7 @@
 
 # ==================== 基本信息 ====================
 name = ''                           # 角色名称（留空表示默认）
-match = True                        # 是否启用前缀匹配
-process = False                      # 是否启用 LLM 处理
+enabled = False                     # 是否启用此角色
 
 # ==================== API 配置 ====================
 provider = 'ollama'                     # API 提供商：'ollama', 'openai', 'deepseek', 'moonshot', 'zhipu', 'claude', 'gemini'
@@ -18,7 +17,6 @@ max_context_length = 4096               # 最大上下文长度（token 数）
 
 # ==================== 功能配置 ====================
 enable_hotwords = True                  # 是否启用热词
-enable_rectify = True                   # 是否读取潜在纠错记录
 enable_thinking = False                 # 是否启用思考（仅 Ollama）
 enable_history = True                   # 是否保留对话历史
 enable_read_selection = False           # 是否启用获取选中文字（通过 Ctrl+C）

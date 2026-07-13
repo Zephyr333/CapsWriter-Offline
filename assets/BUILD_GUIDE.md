@@ -47,7 +47,6 @@ dist/CapsWriter-Offline/
 │
 ├── hot.txt                   # 热词 - 基于 RAG 音素匹配（中英统一）
 ├── hot-rule.txt              # 正则表达式规则
-├── hot-rectify.txt           # 修改记录 - 音素 RAG 检索历史纠错
 └── readme.md
 ```
 
@@ -101,13 +100,14 @@ INCLUDE_CUDA_PROVIDER = False
 - `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*\bin\`
 - `C:\Program Files\NVIDIA\CUDNN\v*\bin\`
 
-### 排除的用户模块
+### 外置运行文件
 
-以下模块不会被打包进 exe，而是作为源文件复制到根目录：
-- `util/` - 工具模块
-- `config.py` - 配置文件
-- `LLM/` - LLM 角色定义
-- `core_*.py` - 核心源码入口
+以下内容不会塞进单文件 exe，而是复制为发行目录中的真实文件：
+- `core/`、`LLM/`、`assets/`、`docs/`
+- `config_server.py`、`config_client.py`、`hot*.txt`
+- 本地启动器、更新工具和便携版 FFmpeg
+
+`build.spec` 不再引用旧版已删除的 `core_server.py`、`core_client.py`，也不再创建指向开发目录的 junction。
 
 ## 📝 推荐的打包流程
 
@@ -250,19 +250,23 @@ start_client.exe
 
 ### 步骤 7：打包分发
 
-```bash
-# 使用 7-Zip 或其他工具压缩
-# 注意：如果使用目录连接符，需要提醒接收方
-# 或者直接复制 models/ 文件夹而不是创建连接符
+```powershell
+# 推荐：从当前已验证运行时生成标准发行 ZIP
+pwsh -NoProfile -File .\tools\New-CapsWriterRelease.ps1 -NoPause
+
+# 需要把当前模型一并带走时
+pwsh -NoProfile -File .\tools\New-CapsWriterRelease.ps1 -Edition Full -NoPause
 ```
+
+脚本会排除 Git、日志、缓存、音频和识别日记，并生成 `RELEASE-MANIFEST.json`。旧 `zip_release.py` 仍可用于 PyInstaller 的 `dist/`，没有 7-Zip 时会自动使用 Python ZIP64。
 
 ## 🎯 打包最佳实践
 
 ### 1. 版本管理
 
-在 [`config.py`](../config.py) 中定义版本号：
+上游程序版本在 [`config_server.py`](../config_server.py) 与 [`config_client.py`](../config_client.py) 中定义；本地启动器版本由 [`CapsWriter.ahk`](../CapsWriter.ahk) 的 Ahk2Exe 元数据指令定义：
 ```python
-__version__ = '2.3'
+__version__ = '2.6'
 ```
 
 ### 2. 模型管理
@@ -272,14 +276,9 @@ __version__ = '2.3'
 - SenseVoice: 约 500MB
 - Paraformer: 约 1GB
 
-### 3. 目录连接符
+### 3. 目录联接
 
-打包脚本会自动创建目录连接符（需要管理员权限）：
-```python
-link_folders = ['models', 'assets', 'util', 'LLM', '2026', 'logs']
-```
-
-如果创建失败，会提示用户手动复制文件夹。
+开发目录中的三个 GGUF `inference/bin` 可共享 `core/server/engines/llama/bin`。发行包中不保存 junction；启动器首次运行时会自动重建，因此压缩包可以独立移动和解压。
 
 ### 4. 隐藏导入
 

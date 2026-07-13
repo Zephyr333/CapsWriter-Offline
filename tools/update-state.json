@@ -1,0 +1,38 @@
+{
+  "stable_tag": "v2.6",
+  "source_commit": "7d7fac3541a998be10ebf15102f7884a7dd36edb",
+  "source_description": "v2.6-12-g7d7fac3",
+  "runtime_asset": "CapsWriter-Offline-20260531.zip",
+  "runtime_sha256": "A4DDB46C06ECAEF88D3305CA95018458FB9C3F672E8DAF80EE3753F6C5355389",
+  "release_published_at": "2026-05-30T16:48:25Z",
+  "ffmpeg": {
+    "version": "8.1.2-essentials_build",
+    "source_url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    "archive_sha256": "DB580001CAA24AC104C8CB856CD113A87B0A443F7BDF47D8C12B1D740584A2EC",
+    "ffmpeg_sha256": "1326DDE4C84FF1F96FE6B8916C5BED29E163E9B5DCCF995F6F3DB069D143EC5E",
+    "ffprobe_sha256": "B49CCC7C6547B141AD5A2F6EC69CC04323D7133D7704D70B331B904C63EECB07"
+  },
+  "models": {
+    "Qwen3-ASR-1.7B-q4_k.zip": {
+      "updated_at": "2026-05-08T18:14:50Z",
+      "size": 1410584449,
+      "sha256": "9B3D2A66A4A26A0404C32085EC838B7C482495A7827919A5AA674DE617C2757B"
+    },
+    "Qwen3-ForcedAligner-0.6B.zip": {
+      "updated_at": "2026-05-09T06:25:40Z",
+      "size": 626205170,
+      "sha256": "8FA035DB150E1621A01CBB313BF152B593818B0F15DD94180452F22FC77FBF43"
+    },
+    "Fun-ASR-Nano-GGUF.zip": {
+      "updated_at": "2026-05-08T19:25:05Z",
+      "size": 834231292,
+      "sha256": "26A557923AEDC44F1A3033D0A9B9C7B13CBB551F57FB9FD4B15A67BB4B57F998"
+    },
+    "Sensevoice-Small-ONNX.zip": {
+      "updated_at": "2026-05-08T17:33:40Z",
+      "size": 433798984,
+      "sha256": "3948B5761F12DB1C01D7A7E596294B43B0316AA5C7A8DF77981E78573997DCBB"
+    }
+  },
+  "updated_at": "2026-07-13T18:26:55.9048857+08:00"
+}

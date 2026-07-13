@@ -1,0 +1,44 @@
+# 一键更新工具
+
+平时直接使用 `CapsWriter.exe` 托盘中的“软件更新”菜单即可。
+
+也可以在项目根目录运行：
+
+```powershell
+# 只检查稳定版
+pwsh -NoProfile -File .\tools\Update-CapsWriter.ps1 -CheckOnly -NoPause
+
+# 更新稳定版运行时，保留本地启动器、配置、热词、角色和模型
+pwsh -NoProfile -File .\tools\Update-CapsWriter.ps1
+
+# 同时检查并更新四个官方模型
+pwsh -NoProfile -File .\tools\Update-CapsWriter.ps1 -UpdateModels
+```
+
+配置迁移由 `merge_capswriter_config.py` 完成。它只用 `ast.literal_eval` 读取字面量，不会执行旧配置中的 Python 代码。新版本新增的配置项使用上游默认值，旧版中同名的布尔值、数字、字符串、列表、元组和字典会被保留。
+
+更新下载、暂存和备份都位于项目的 `.upgrade/`，不会写入 C 盘的大型缓存。
+
+如果自动端口迁移后需要让局域网内的其他 Client 访问 Server，可从托盘“系统选项”运行防火墙修复。它只放行 TCP `6017–6099`，远端地址限制为 `LocalSubnet`。
+
+## 封版打包
+
+封版脚本会创建独立的真实目录并生成 ZIP，不依赖开发目录 junction，也不会包含 Git、日志、识别日记、音频或更新缓存：
+
+```powershell
+# 标准运行时包（模型继续使用官方模型资产单独部署）
+pwsh -NoProfile -File .\tools\New-CapsWriterRelease.ps1 -NoPause
+
+# 完整离线包（包含当前 models，体积较大）
+pwsh -NoProfile -File .\tools\New-CapsWriterRelease.ps1 -Edition Full -NoPause
+```
+
+输出位于 `release/`，每个包内包含 `RELEASE-MANIFEST.json` 和关键文件 SHA256。项目内便携版 `ffmpeg.exe`、`ffprobe.exe` 会随包提供，因此无需修改系统 PATH。
+
+如果从 Git 仓库重新搭建工作目录（Git 不保存大型 exe），先运行：
+
+```powershell
+pwsh -NoProfile -File .\tools\Install-FFmpeg.ps1 -NoPause
+```
+
+脚本只下载到项目内 `.upgrade/` 并安装到项目根目录，会按 `update-state.json` 校验压缩包及两个可执行文件的 SHA256，不修改系统 PATH。
