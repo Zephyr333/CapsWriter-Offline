@@ -59,7 +59,7 @@ function Copy-ReleaseDirectory {
 function Get-DefaultVersion {
     if (Test-Path -LiteralPath $StatePath) {
         $state = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.6' }
+        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.7' }
     }
     return 'custom'
 }
@@ -74,7 +74,10 @@ function Assert-ReleaseLayout {
         'tools\Update-CapsWriter.ps1',
         'tools\Install-FFmpeg.ps1', 'tools\merge_capswriter_config.py',
         'ffmpeg.exe', 'ffprobe.exe',
-        'core\server\engines\llama\bin\llama.dll'
+        'core\server\engines\llama\bin\llama.dll',
+        'core\server\engines\qwen_asr_gguf\inference\bin\llama.dll',
+        'core\server\engines\fun_asr_gguf\inference\bin\llama.dll',
+        'core\server\engines\force_aligner_gguf\inference\bin\llama.dll'
     )
     if ($SelectedEdition -eq 'Full') {
         $required += @(
@@ -117,7 +120,10 @@ function Write-ReleaseManifest {
     $critical = @(
         'CapsWriter.exe', 'start_server.exe', 'start_client.exe',
         'ffmpeg.exe', 'ffprobe.exe', 'tools\Update-CapsWriter.ps1',
-        'tools\merge_capswriter_config.py', 'config_server.py', 'config_client.py'
+        'tools\merge_capswriter_config.py', 'config_server.py', 'config_client.py',
+        'core\server\engines\qwen_asr_gguf\inference\bin\llama.dll',
+        'core\server\engines\fun_asr_gguf\inference\bin\llama.dll',
+        'core\server\engines\force_aligner_gguf\inference\bin\llama.dll'
     )
     if ($SelectedEdition -eq 'Full') {
         $critical += @(

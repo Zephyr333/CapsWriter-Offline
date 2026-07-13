@@ -431,7 +431,7 @@ IsTcpPortOpen(host, port)
   return result = 0
 }
 
-EnsureSharedLlamaBinaries()
+EnsureEngineLlamaBinaries()
 {
   centralBin := A_ScriptDir "\core\server\engines\llama\bin"
   if !FileExist(centralBin "\llama.dll")
@@ -440,31 +440,39 @@ EnsureSharedLlamaBinaries()
     return false
   }
 
-  sharedLinks := [
+  engineBins := [
     A_ScriptDir "\core\server\engines\qwen_asr_gguf\inference\bin",
     A_ScriptDir "\core\server\engines\fun_asr_gguf\inference\bin",
     A_ScriptDir "\core\server\engines\force_aligner_gguf\inference\bin"
   ]
 
-  for linkPath in sharedLinks
+  for binPath in engineBins
   {
-    if FileExist(linkPath "\llama.dll")
+    attributes := DllCall("GetFileAttributesW", "Str", binPath, "UInt")
+    isReparsePoint := (attributes != 0xFFFFFFFF) && (attributes & 0x400)
+
+    if !isReparsePoint && FileExist(binPath "\llama.dll")
       continue
 
-    if DirExist(linkPath)
+    if isReparsePoint
     {
-      MsgBox("GGUF 运行库目录存在但不完整：`n" linkPath "`n`n请按更新维护手册检查并修复运行时。", "运行库异常", "Iconx")
+      if !DllCall("RemoveDirectoryW", "Str", binPath, "Int")
+      {
+        MsgBox("无法移除旧的 GGUF 运行库联接：`n" binPath "`n`n错误码：" A_LastError, "运行库修复失败", "Iconx")
+        return false
+      }
+    }
+
+    try DirCopy(centralBin, binPath, true)
+    catch as err
+    {
+      MsgBox("无法复制 GGUF 本地运行库：`n" binPath "`n`n" err.Message, "运行库修复失败", "Iconx")
       return false
     }
 
-    cmd := A_ComSpec ' /d /c mklink /J "' linkPath '" "' centralBin '" >nul 2>&1'
-    try exitCode := RunWait(cmd, A_ScriptDir, "Hide")
-    catch
-      exitCode := -1
-
-    if (exitCode != 0 || !FileExist(linkPath "\llama.dll"))
+    if !FileExist(binPath "\llama.dll")
     {
-      MsgBox("无法创建 GGUF 共享运行库链接：`n" linkPath "`n`n错误码：" exitCode, "运行库修复失败", "Iconx")
+      MsgBox("GGUF 本地运行库复制后仍不完整：`n" binPath, "运行库修复失败", "Iconx")
       return false
     }
   }
@@ -495,7 +503,7 @@ RunBoth()
     return
   }
 
-  if !EnsureSharedLlamaBinaries()
+  if !EnsureEngineLlamaBinaries()
     return
 
   if !LoadConnectionConfig() || !EnsurePortUsable()

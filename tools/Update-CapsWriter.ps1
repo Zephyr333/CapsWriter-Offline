@@ -179,7 +179,7 @@ function Stop-CapsWriterServices {
     }
 }
 
-function Remove-GgufJunctions {
+function Remove-GgufRuntimeBins {
     $paths = @(
         'core\server\engines\qwen_asr_gguf\inference\bin',
         'core\server\engines\fun_asr_gguf\inference\bin',
@@ -187,15 +187,17 @@ function Remove-GgufJunctions {
     )
     foreach ($relative in $paths) {
         $path = Assert-UnderRoot (Join-Path $Root $relative)
-        if (-not (Test-Path -LiteralPath $path)) { continue }
-        $item = Get-Item -LiteralPath $path -Force
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if (-not $item) { continue }
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            Remove-Item -LiteralPath $path -Force
+            [IO.Directory]::Delete($path)
+        } else {
+            Remove-Item -LiteralPath $path -Recurse -Force
         }
     }
 }
 
-function Ensure-GgufLinks {
+function Ensure-GgufRuntimeBins {
     $central = Assert-UnderRoot (Join-Path $Root 'core\server\engines\llama\bin')
     if (-not (Test-Path -LiteralPath (Join-Path $central 'llama.dll'))) {
         throw "发行包缺少 llama.cpp DLL：$central"
@@ -207,11 +209,19 @@ function Ensure-GgufLinks {
     )
     foreach ($relative in $paths) {
         $path = Assert-UnderRoot (Join-Path $Root $relative)
-        if (Test-Path -LiteralPath (Join-Path $path 'llama.dll')) { continue }
-        if (Test-Path -LiteralPath $path) {
-            throw "GGUF bin 目录存在但不完整，拒绝覆盖：$path"
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if ($item) {
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                [IO.Directory]::Delete($path)
+            } else {
+                Remove-Item -LiteralPath $path -Recurse -Force
+            }
         }
-        New-Item -ItemType Junction -Path $path -Target $central | Out-Null
+        New-Item -ItemType Directory -Path $path -Force | Out-Null
+        Invoke-RobocopyChecked @($central, $path, '/MIR', '/XJ', '/R:2', '/W:1', '/NFL', '/NDL', '/NP')
+        if (-not (Test-Path -LiteralPath (Join-Path $path 'llama.dll'))) {
+            throw "GGUF 本地运行库复制失败：$path"
+        }
     }
 }
 
@@ -236,8 +246,8 @@ function Restore-RuntimeBackup {
         $restoreError = $_
     } finally {
         # 即使某个被外部程序锁定的普通文件暂时无法恢复，也必须修复启动所需的
-        # GGUF 共享 DLL 联接，避免一次失败更新让三个识别引擎同时不可用。
-        Ensure-GgufLinks
+        # 重建 GGUF 引擎的本地 DLL 副本，避免一次失败更新让三个识别引擎同时不可用。
+        Ensure-GgufRuntimeBins
     }
     if ($restoreError) { throw $restoreError }
 }
@@ -346,10 +356,10 @@ try {
         Write-Host '创建更新前运行时备份……'
         $backup = New-RuntimeBackup
         Stop-CapsWriterServices
-        Remove-GgufJunctions
+        Remove-GgufRuntimeBins
         Write-Host '同步上游稳定版，同时保留本地覆盖层……'
         Sync-Runtime $package $merged
-        Ensure-GgufLinks
+        Ensure-GgufRuntimeBins
 
         $modelsState = if ($state -and $state.PSObject.Properties.Name -contains 'models') { $state.models } else { $null }
         $ffmpegState = if ($state -and $state.PSObject.Properties.Name -contains 'ffmpeg') { $state.ffmpeg } else { $null }
