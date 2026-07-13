@@ -59,7 +59,7 @@ function Copy-ReleaseDirectory {
 function Get-DefaultVersion {
     if (Test-Path -LiteralPath $StatePath) {
         $state = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.4' }
+        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.5' }
     }
     return 'custom'
 }
@@ -71,7 +71,7 @@ function Assert-ReleaseLayout {
         'internal', 'core', 'config_server.py', 'config_client.py',
         'internal\python313.dll', 'internal\codecs.pyc',
         'internal\encodings\__init__.pyc',
-        'tools\Update-CapsWriter.ps1', 'tools\Repair-CapsWriterFirewall.ps1',
+        'tools\Update-CapsWriter.ps1',
         'tools\Install-FFmpeg.ps1', 'tools\merge_capswriter_config.py',
         'ffmpeg.exe', 'ffprobe.exe',
         'core\server\engines\llama\bin\llama.dll'
@@ -171,7 +171,7 @@ try {
         'ffmpeg.exe', 'ffprobe.exe', 'FFmpeg-LICENSE.txt', 'FFmpeg-README.md',
         'LICENSE', 'readme.md', 'assets\icon.ico',
         'tools\Update-CapsWriter.ps1', 'tools\merge_capswriter_config.py',
-        'tools\Repair-CapsWriterFirewall.ps1', 'tools\Install-FFmpeg.ps1',
+        'tools\Install-FFmpeg.ps1',
         'tools\update-state.json'
     )
 

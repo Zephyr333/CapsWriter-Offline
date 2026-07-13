@@ -1,6 +1,6 @@
 #Requires AutoHotkey v2.0
 ;@Ahk2Exe-SetName CapsWriter Offline Launcher
-;@Ahk2Exe-SetDescription CapsWriter Offline 本地启动与更新管理器
+;@Ahk2Exe-SetDescription CapsWriter Offline 本地启动与维护管理器
 ;@Ahk2Exe-SetVersion 2.6.0.0
 ;@Ahk2Exe-SetProductVersion 2.6.0.0
 ;@Ahk2Exe-SetCompanyName CapsWriter Offline
@@ -110,7 +110,6 @@ BuildTrayMenu()
   windowMenu := Menu()
   textMenu := Menu()
   fileMenu := Menu()
-  updateMenu := Menu()
   systemMenu := Menu()
   modeMenu := Menu()
 
@@ -149,14 +148,9 @@ BuildTrayMenu()
   fileMenu.Add("📝 编辑规则文件", (*) => EditFile("hot-rule.txt"))
   Tray.Add("📁 文件与配置", fileMenu)
 
-  updateMenu.Add("🔎 仅检查稳定版更新", (*) => RunUpdater("check"))
-  updateMenu.Add("🆙 更新主程序（保留模型）", (*) => RunUpdater("runtime"))
-  updateMenu.Add("📦 更新主程序和官方模型", (*) => RunUpdater("models"))
-  Tray.Add("🆙 软件更新", updateMenu)
-
   systemMenu.Add("开机启动", Startup)
   systemMenu.Add("桌面快捷方式", ShortCut)
-  systemMenu.Add("修复局域网防火墙权限", (*) => RunFirewallRepair())
+  systemMenu.Add("🔎 检查稳定版更新", (*) => CheckStableUpdate())
   systemMenu.Add("暂停脚本", Stop)
   Tray.Add("⚙ 系统选项", systemMenu)
 
@@ -453,7 +447,7 @@ EnsureSharedLlamaBinaries()
   centralBin := A_ScriptDir "\core\server\engines\llama\bin"
   if !FileExist(centralBin "\llama.dll")
   {
-    MsgBox("缺少 llama.cpp 运行库：`n" centralBin "`n`n请运行一键更新程序修复运行时。", "运行库缺失", "Iconx")
+    MsgBox("缺少 llama.cpp 运行库：`n" centralBin "`n`n请按更新维护手册修复运行时。", "运行库缺失", "Iconx")
     return false
   }
 
@@ -470,7 +464,7 @@ EnsureSharedLlamaBinaries()
 
     if DirExist(linkPath)
     {
-      MsgBox("GGUF 运行库目录存在但不完整：`n" linkPath "`n`n请将该目录移走后重新启动，或运行一键更新程序。", "运行库异常", "Iconx")
+      MsgBox("GGUF 运行库目录存在但不完整：`n" linkPath "`n`n请按更新维护手册检查并修复运行时。", "运行库异常", "Iconx")
       return false
     }
 
@@ -1381,56 +1375,23 @@ OpenLogDir()
     Run(A_ScriptDir)
 }
 
-RunUpdater(action)
+CheckStableUpdate()
 {
   updaterPath := A_ScriptDir "\tools\Update-CapsWriter.ps1"
   if !FileExist(updaterPath)
   {
-    MsgBox("找不到一键更新程序：`n" updaterPath, "更新程序缺失", "Iconx")
-    return
-  }
-
-  if (action != "check")
-  {
-    scope := (action = "models") ? "主程序和官方模型" : "主程序"
-    answer := MsgBox(
-      "即将检查并按需更新" scope "。`n`n" .
-      "更新器会先下载并校验；若确实需要替换主程序，会在停止 Server 和 Client 前创建运行时备份。`n" .
-      "未知的未来大版本仍建议先使用“仅检查稳定版更新”，再进行人工兼容性检查。",
-      "确认运行更新器",
-      "YesNo Icon!"
-    )
-    if (answer != "Yes")
-      return
-  }
-
-  shell := A_ProgramFiles "\PowerShell\7\pwsh.exe"
-  if !FileExist(shell)
-    shell := "powershell.exe"
-
-  arguments := (action = "check") ? " -CheckOnly" : ((action = "models") ? " -UpdateModels" : "")
-  command := '"' shell '" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' updaterPath '"' arguments
-  try Run(command, A_ScriptDir)
-  catch
-    MsgBox("无法启动更新程序。", "更新失败", "Iconx")
-}
-
-RunFirewallRepair()
-{
-  scriptPath := A_ScriptDir "\tools\Repair-CapsWriterFirewall.ps1"
-  if !FileExist(scriptPath)
-  {
-    MsgBox("找不到防火墙修复程序：`n" scriptPath, "修复程序缺失", "Iconx")
+    MsgBox("找不到更新检查工具：`n" updaterPath, "检查工具缺失", "Iconx")
     return
   }
 
   shell := A_ProgramFiles "\PowerShell\7\pwsh.exe"
   if !FileExist(shell)
     shell := "powershell.exe"
-  command := '*RunAs "' shell '" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' scriptPath '"'
+
+  command := '"' shell '" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' updaterPath '" -CheckOnly'
   try Run(command, A_ScriptDir)
   catch
-    MsgBox("未授予管理员权限。仅本机语音输入仍可正常使用，需要局域网连接时可稍后重试。", "权限未授予", "Icon!")
+    MsgBox("无法启动更新检查。", "检查失败", "Iconx")
 }
 
 EditFile(fileName)
