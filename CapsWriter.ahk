@@ -146,9 +146,9 @@ BuildTrayMenu()
   Tray.Add("📁 文件与配置", fileMenu)
 
   updateMenu.Add("🔎 仅检查稳定版更新", (*) => RunUpdater("check"))
-  updateMenu.Add("⬆ 更新主程序（保留模型）", (*) => RunUpdater("runtime"))
+  updateMenu.Add("⬆️ 更新主程序（保留模型）", (*) => RunUpdater("runtime"))
   updateMenu.Add("📦 更新主程序和官方模型", (*) => RunUpdater("models"))
-  Tray.Add("⬆ 软件更新", updateMenu)
+  Tray.Add("⬆️ 软件更新", updateMenu)
 
   systemMenu.Add("开机启动", Startup)
   systemMenu.Add("桌面快捷方式", ShortCut)
@@ -1372,7 +1372,18 @@ RunUpdater(action)
   }
 
   if (action != "check")
-    CloseBothSilent()
+  {
+    scope := (action = "models") ? "主程序和官方模型" : "主程序"
+    answer := MsgBox(
+      "即将检查并按需更新" scope "。`n`n" .
+      "更新器会先下载并校验；若确实需要替换主程序，会在停止 Server 和 Client 前创建运行时备份。`n" .
+      "未知的未来大版本仍建议先使用“仅检查稳定版更新”，再进行人工兼容性检查。",
+      "确认运行更新器",
+      "YesNo Icon!"
+    )
+    if (answer != "Yes")
+      return
+  }
 
   shell := A_ProgramFiles "\PowerShell\7\pwsh.exe"
   if !FileExist(shell)

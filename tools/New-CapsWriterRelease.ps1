@@ -4,6 +4,7 @@ param(
     [string]$Edition = 'Runtime',
     [string]$Version = '',
     [switch]$SkipArchive,
+    [switch]$FolderOnly,
     [switch]$NoPause
 )
 
@@ -58,7 +59,7 @@ function Copy-ReleaseDirectory {
 function Get-DefaultVersion {
     if (Test-Path -LiteralPath $StatePath) {
         $state = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.2' }
+        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.3' }
     }
     return 'custom'
 }
@@ -118,6 +119,14 @@ function Write-ReleaseManifest {
         'ffmpeg.exe', 'ffprobe.exe', 'tools\Update-CapsWriter.ps1',
         'tools\merge_capswriter_config.py', 'config_server.py', 'config_client.py'
     )
+    if ($SelectedEdition -eq 'Full') {
+        $critical += @(
+            'models\Qwen3-ASR\Qwen3-ASR-1.7B\qwen3_asr_llm.gguf',
+            'models\Qwen3-ForcedAligner\Qwen3-ForcedAligner-0.6B\qwen3_aligner_llm.q5_k.gguf',
+            'models\Fun-ASR-Nano\Fun-ASR-Nano-GGUF\Fun-ASR-Nano-Decoder.q5_k.gguf',
+            'models\SenseVoice-Small\Sensevoice-Small-ONNX\SenseVoice-Encoder.fp16.onnx'
+        )
+    }
     $records = foreach ($relative in $critical) {
         $path = Join-Path $Stage $relative
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
@@ -140,11 +149,13 @@ function Write-ReleaseManifest {
 }
 
 try {
+    if ($SkipArchive -and $FolderOnly) { throw '-SkipArchive 与 -FolderOnly 不能同时使用。' }
     if (-not $Version) { $Version = Get-DefaultVersion }
     $safeVersion = $Version -replace '[^0-9A-Za-z._-]', '-'
     $folderName = "CapsWriter-Offline-$safeVersion-$($Edition.ToLowerInvariant())"
     $stage = Assert-UnderProject (Join-Path $StageParent $folderName)
     $archive = Assert-UnderProject (Join-Path $ReleaseRoot "$folderName.zip")
+    $folderOutput = Assert-UnderProject (Join-Path $ReleaseRoot $folderName)
 
     New-Item -ItemType Directory -Path $StageParent, $ReleaseRoot -Force | Out-Null
     if (Test-Path -LiteralPath $stage) {
@@ -185,13 +196,32 @@ try {
     )
     # LLM/*.py 是用户可编辑的角色配置，运行时会动态扫描，必须保留。
     Copy-ReleaseDirectory 'LLM' @('__pycache__') @('*.pyc')
-    if ($Edition -eq 'Full') { Copy-ReleaseDirectory 'models' @('__pycache__') @('*.zip', '*.pyc') }
+    if ($Edition -eq 'Full') {
+        # Full 版只封装当前维护并通过校验的四套官方模型。models 根目录中的
+        # Notebook、演示音频、模型转换脚本和旧引擎资产不属于交付运行时。
+        foreach ($modelPath in @(
+            'models\Qwen3-ASR\Qwen3-ASR-1.7B',
+            'models\Qwen3-ForcedAligner\Qwen3-ForcedAligner-0.6B',
+            'models\Fun-ASR-Nano\Fun-ASR-Nano-GGUF',
+            'models\SenseVoice-Small\Sensevoice-Small-ONNX'
+        )) {
+            Copy-ReleaseDirectory $modelPath
+        }
+    }
 
     Assert-NoDevelopmentPayload $stage
     Assert-ReleaseLayout $stage $Edition
     Write-ReleaseManifest $stage $Edition $Version
 
-    if (-not $SkipArchive) {
+    if ($FolderOnly) {
+        if (Test-Path -LiteralPath $folderOutput) {
+            Remove-Item -LiteralPath $folderOutput -Recurse -Force
+        }
+        Move-Item -LiteralPath $stage -Destination $folderOutput
+        Assert-NoDevelopmentPayload $folderOutput
+        Assert-ReleaseLayout $folderOutput $Edition
+        Write-Host "完整发行文件夹已生成：$folderOutput" -ForegroundColor Green
+    } elseif (-not $SkipArchive) {
         if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
         Write-Host "正在生成 ZIP：$archive"
         & tar.exe -a -cf $archive -C $StageParent $folderName
