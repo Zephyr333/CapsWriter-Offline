@@ -1,0 +1,23 @@
+# Runtime logs and caches
+logs/
+__pycache__/
+*.py[cod]
+
+# Bundled runtime and downloaded models
+internal/
+models/
+
+# Compiled and packaged binaries
+*.exe
+*.dll
+*.pyd
+*.onnx
+*.gguf
+
+# Local editor and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
