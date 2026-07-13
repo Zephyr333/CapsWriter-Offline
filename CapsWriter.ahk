@@ -34,6 +34,7 @@ global maxClientRetry := 2
 global clientStartupTick := 0
 global serverStartupTimeout := 120000
 global clientStartupTimeout := 30000
+global menuOnly := HasCommandLineArg("--menu-only")
 global serverLogCursor := 0
 global clientLogCursor := 0
 global systemMenu := ""
@@ -50,13 +51,16 @@ global hotFilePath := A_ScriptDir "\hot.txt"
 
 OnMessage(0x404, TrayIcon_Click)
 BuildTrayMenu()
+if menuOnly
+  SetTimer(ShowTrayMenu, -600)
 InitializeModeState()
 RefreshShortcutChecks()
 
 if IsValidPath()
 {
   TraySetIcon(A_ScriptDir "\CapsWriter.ico")
-  RunBoth()
+  if !menuOnly
+    RunBoth()
 }
 else
 {
@@ -146,9 +150,9 @@ BuildTrayMenu()
   Tray.Add("📁 文件与配置", fileMenu)
 
   updateMenu.Add("🔎 仅检查稳定版更新", (*) => RunUpdater("check"))
-  updateMenu.Add("⬆️ 更新主程序（保留模型）", (*) => RunUpdater("runtime"))
+  updateMenu.Add("🆙 更新主程序（保留模型）", (*) => RunUpdater("runtime"))
   updateMenu.Add("📦 更新主程序和官方模型", (*) => RunUpdater("models"))
-  Tray.Add("⬆️ 软件更新", updateMenu)
+  Tray.Add("🆙 软件更新", updateMenu)
 
   systemMenu.Add("开机启动", Startup)
   systemMenu.Add("桌面快捷方式", ShortCut)
@@ -253,6 +257,21 @@ ApplyModeConfig(mode)
     return false
 
   return true
+}
+
+HasCommandLineArg(expected)
+{
+  for arg in A_Args
+  {
+    if (arg = expected)
+      return true
+  }
+  return false
+}
+
+ShowTrayMenu()
+{
+  A_TrayMenu.Show()
 }
 
 UpdateClassBool(text, className, key, value, &count)

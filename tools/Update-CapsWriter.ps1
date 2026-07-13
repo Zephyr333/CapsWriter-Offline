@@ -3,6 +3,7 @@ param(
     [switch]$CheckOnly,
     [switch]$Force,
     [switch]$UpdateModels,
+    [switch]$SelfTest,
     [switch]$NoPause
 )
 
@@ -18,6 +19,14 @@ $BackupsRoot = Join-Path $UpgradeRoot 'backups'
 $StatePath = Join-Path $PSScriptRoot 'update-state.json'
 $RepoApi = 'https://api.github.com/repos/HaujetZhao/CapsWriter-Offline'
 $Headers = @{ 'User-Agent' = 'CapsWriter-Local-Updater/1.0'; Accept = 'application/vnd.github+json' }
+# 只有经过本地启动器、配置迁移、模型和回滚验证的稳定版才允许自动安装。
+# 发现不在列表中的新版本时，CheckOnly 仍会报告，但实际更新会失败关闭。
+$ValidatedRuntimeTags = @('v2.6')
+
+function Test-RuntimeTagValidated {
+    param([Parameter(Mandatory)][string]$Tag)
+    return $ValidatedRuntimeTags -contains $Tag
+}
 
 $OverlayDirs = @('.git', '.upgrade', 'models', 'logs', 'audio', '日记', 'LLM', 'tools')
 $OverlayFiles = @(
@@ -284,6 +293,13 @@ function Remove-OldBackups {
     }
 }
 
+if ($SelfTest) {
+    if (-not (Test-RuntimeTagValidated 'v2.6')) { throw '更新器自检失败：已验证版本未被放行。' }
+    if (Test-RuntimeTagValidated 'v999.0-unverified') { throw '更新器自检失败：未知版本未被拒绝。' }
+    Write-Host '更新器自检通过：已验证版本放行，未知版本失败关闭。' -ForegroundColor Green
+    return
+}
+
 New-Item -ItemType Directory -Path $Downloads, $WorkRoot, $BackupsRoot -Force | Out-Null
 $lockPath = Join-Path $UpgradeRoot 'update.lock'
 $lock = $null
@@ -299,13 +315,19 @@ try {
     Write-Host "当前稳定基线：$currentTag"
     Write-Host "GitHub 最新稳定版：$($release.tag_name)"
 
+    $releaseValidated = Test-RuntimeTagValidated $release.tag_name
     if ($CheckOnly) {
         if ($currentTag -eq $release.tag_name) { Write-Host '主程序已是最新稳定版。' -ForegroundColor Green }
-        else { Write-Host '发现新版，可从托盘菜单执行更新。' -ForegroundColor Cyan }
+        elseif ($releaseValidated) { Write-Host '发现已经过本地适配验证的新版，可执行受控更新。' -ForegroundColor Cyan }
+        else { Write-Host "发现新版 $($release.tag_name)，但尚未通过本地适配验证；自动安装已锁定，请先按更新维护手册检查。" -ForegroundColor Yellow }
         return
     }
 
     $needsRuntime = $Force -or $currentTag -ne $release.tag_name
+    if ($needsRuntime -and -not $releaseValidated) {
+        throw "拒绝自动安装未经本地适配验证的稳定版：$($release.tag_name)。请先按更新维护手册完成差异审查、冷启动和回滚验证。"
+    }
+
     if (-not $needsRuntime -and -not $UpdateModels) {
         Write-Host '没有需要安装的更新。' -ForegroundColor Green
         return

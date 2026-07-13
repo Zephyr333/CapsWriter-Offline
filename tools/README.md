@@ -35,7 +35,7 @@ pwsh -NoProfile -File .\tools\New-CapsWriterRelease.ps1 -Edition Full -FolderOnl
 
 输出位于 `release/`。`-FolderOnly` 直接交付独立真实文件夹，不生成 ZIP；不带该参数时生成 ZIP。每个交付物内包含 `RELEASE-MANIFEST.json` 和关键文件 SHA256。项目内便携版 `ffmpeg.exe`、`ffprobe.exe` 会随包提供，因此无需修改系统 PATH。
 
-托盘执行实际更新前会再次确认。更新器会先完成下载、SHA256 校验、配置迁移和备份，确定需要替换运行时后才停止 Server/Client。未知的未来大版本不能仅凭自动检查保证兼容，建议先使用“仅检查稳定版更新”，再按本项目维护文档做人工兼容性检查。
+托盘执行实际更新前会再次确认。更新器会先完成下载、SHA256 校验、配置迁移和备份，确定需要替换运行时后才停止 Server/Client。`Update-CapsWriter.ps1` 中的 `$ValidatedRuntimeTags` 是强制安装白名单：未知稳定版可以被检查出来，但在人工适配验证并加入白名单之前，实际安装会失败关闭。完整流程见项目根目录的 `更新维护手册.md`。
 
 `core/*.py`、`config_*.py` 与 `LLM/*.py` 仍会出现：上游运行时刻意从项目目录加载这些模块和可编辑配置，它们不是误带的开发副本。`internal/*.pyc` 也是 PyInstaller 外置的 Python 标准库与依赖，删除会导致 Server 在启动业务代码前退出。封版脚本会排除 `core/**/export/`、Notebook、备份、缓存等非运行内容；`CapsWriter.ahk`、`start_*.py`、`build*.spec`、requirements、`docs/` 和封版工具本身不会进入 Runtime 包。
 
