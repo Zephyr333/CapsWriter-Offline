@@ -112,8 +112,8 @@ BuildTrayMenu()
   textMenuRef := textMenu
   fileMenuRef := fileMenu
 
-  Tray.Add("▶ 启动软件", (*) => RunBoth())
-  Tray.Add("■ 关闭软件", (*) => CloseBoth())
+  Tray.Add("🟢 启动软件", (*) => RunBoth())
+  Tray.Add("🔴 关闭软件", (*) => CloseBoth())
   Tray.Add("🔄 重启软件", (*) => RestartBoth())
   Tray.Add()
 
