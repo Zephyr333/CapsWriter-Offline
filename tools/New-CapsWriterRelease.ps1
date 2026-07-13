@@ -37,10 +37,28 @@ function Invoke-RobocopyChecked {
     }
 }
 
+function Copy-ReleaseDirectory {
+    param(
+        [Parameter(Mandatory)][string]$RelativePath,
+        [string[]]$ExcludedDirectories = @(),
+        [string[]]$ExcludedFiles = @()
+    )
+    $source = Assert-UnderProject (Join-Path $Root $RelativePath)
+    $destination = Assert-UnderProject (Join-Path $stage $RelativePath)
+    if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+        throw "缺少发行目录：$RelativePath"
+    }
+    New-Item -ItemType Directory -Path $destination -Force | Out-Null
+    $args = @($source, $destination, '/MIR', '/XJ', '/R:2', '/W:1', '/NFL', '/NDL', '/NP')
+    if ($ExcludedDirectories) { $args += @('/XD') + $ExcludedDirectories }
+    if ($ExcludedFiles) { $args += @('/XF') + $ExcludedFiles }
+    Invoke-RobocopyChecked $args
+}
+
 function Get-DefaultVersion {
     if (Test-Path -LiteralPath $StatePath) {
         $state = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.1' }
+        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.2' }
     }
     return 'custom'
 }
@@ -48,9 +66,12 @@ function Get-DefaultVersion {
 function Assert-ReleaseLayout {
     param([Parameter(Mandatory)][string]$Stage, [Parameter(Mandatory)][string]$SelectedEdition)
     $required = @(
-        'CapsWriter.exe', 'CapsWriter.ahk', 'start_server.exe', 'start_client.exe',
+        'CapsWriter.exe', 'start_server.exe', 'start_client.exe',
         'internal', 'core', 'config_server.py', 'config_client.py',
+        'internal\python313.dll', 'internal\codecs.pyc',
+        'internal\encodings\__init__.pyc',
         'tools\Update-CapsWriter.ps1', 'tools\Repair-CapsWriterFirewall.ps1',
+        'tools\Install-FFmpeg.ps1', 'tools\merge_capswriter_config.py',
         'ffmpeg.exe', 'ffprobe.exe',
         'core\server\engines\llama\bin\llama.dll'
     )
@@ -64,6 +85,30 @@ function Assert-ReleaseLayout {
     }
     $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Stage $_)) })
     if ($missing) { throw "发行目录结构不完整：`n$($missing -join "`n")" }
+}
+
+function Assert-NoDevelopmentPayload {
+    param([Parameter(Mandatory)][string]$Stage)
+    $stagePrefix = $Stage.TrimEnd('\') + '\'
+    $forbidden = '(?i)(^|/)(\.git|\.upgrade|logs?|docs|__pycache__|export)(/|$)|' +
+        '(^|/)(CapsWriter\.ahk|start_(server|client)\.py|block_mouse_forward\.py|' +
+        'build[^/]*\.spec|requirements[^/]*\.txt|zip_release\.py|CLAUDE\.md|AGENTS\.md)$|' +
+        '\.(ipynb|bak)$'
+    $leaks = @(
+        Get-ChildItem -LiteralPath $Stage -Recurse -Force | Where-Object {
+            $relative = $_.FullName.Substring($stagePrefix.Length).Replace('\', '/')
+            $relative -match $forbidden
+        } | ForEach-Object { $_.FullName.Substring($stagePrefix.Length) }
+    )
+    $links = @(
+        Get-ChildItem -LiteralPath $Stage -Recurse -Force | Where-Object {
+            $_.Attributes -band [IO.FileAttributes]::ReparsePoint
+        } | ForEach-Object { $_.FullName.Substring($stagePrefix.Length) }
+    )
+    if ($leaks -or $links) {
+        $details = @($leaks + $links | Sort-Object -Unique)
+        throw "发行目录包含开发文件或外部链接：`n$($details -join "`n")"
+    }
 }
 
 function Write-ReleaseManifest {
@@ -106,18 +151,43 @@ try {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }
 
-    $excludedDirs = @(
-        '.git', '.upgrade', 'logs', 'audio', '日记',
-        'build', 'dist', 'release', '__pycache__'
+    # 发行目录采用白名单，不再镜像整个项目根目录。
+    $runtimeFiles = @(
+        'CapsWriter.exe', 'CapsWriter.ico', 'CapsWriter (inverse).ico',
+        'start_server.exe', 'start_client.exe',
+        'config_server.py', 'config_client.py', 'mode.ini',
+        'hot.txt', 'hot-rule.txt', 'hot-server.txt',
+        'ffmpeg.exe', 'ffprobe.exe', 'FFmpeg-LICENSE.txt', 'FFmpeg-README.md',
+        'LICENSE', 'readme.md', 'assets\icon.ico',
+        'tools\Update-CapsWriter.ps1', 'tools\merge_capswriter_config.py',
+        'tools\Repair-CapsWriterFirewall.ps1', 'tools\Install-FFmpeg.ps1',
+        'tools\update-state.json'
     )
-    # 年份目录是识别日记输出；封版时一律排除，防止误带个人内容。
-    $excludedDirs += @(Get-ChildItem -LiteralPath $Root -Directory | Where-Object Name -Match '^\d{4}$' | ForEach-Object Name)
-    if ($Edition -eq 'Runtime') { $excludedDirs += 'models' }
 
     Write-Host "正在创建独立发行目录：$folderName"
-    $args = @($Root, $stage, '/MIR', '/XJ', '/R:2', '/W:1', '/NFL', '/NDL', '/NP', '/XD') + $excludedDirs
-    Invoke-RobocopyChecked $args
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    foreach ($relative in $runtimeFiles) {
+        $source = Assert-UnderProject (Join-Path $Root $relative)
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "缺少发行文件：$relative" }
+        $destination = Assert-UnderProject (Join-Path $stage $relative)
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+    }
 
+    # internal 中的 .pyc 是 PyInstaller 外置的 Python 标准库与依赖，属于必要运行时，
+    # 不能按普通缓存排除。
+    Copy-ReleaseDirectory 'internal'
+    # core 是上游运行时主动从外部导入的模块，不能删除；只排除模型转换、
+    # Notebook、备份和缓存等开发内容。
+    Copy-ReleaseDirectory 'core' @('__pycache__', 'export') @(
+        '*.pyc', '*.ipynb', '*.bak', '*.typed',
+        'hotword_standalone.py', 'hotword_generate_nb.py', 'clean_assets.py'
+    )
+    # LLM/*.py 是用户可编辑的角色配置，运行时会动态扫描，必须保留。
+    Copy-ReleaseDirectory 'LLM' @('__pycache__') @('*.pyc')
+    if ($Edition -eq 'Full') { Copy-ReleaseDirectory 'models' @('__pycache__') @('*.zip', '*.pyc') }
+
+    Assert-NoDevelopmentPayload $stage
     Assert-ReleaseLayout $stage $Edition
     Write-ReleaseManifest $stage $Edition $Version
 
