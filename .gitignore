@@ -1,5 +1,6 @@
 # Runtime logs and caches
 logs/
+.upgrade/
 __pycache__/
 *.py[cod]
 
@@ -9,6 +10,7 @@ models/
 
 # Compiled and packaged binaries
 *.exe
+!CapsWriter.exe
 *.dll
 *.pyd
 *.onnx
@@ -20,4 +22,3 @@ models/
 .DS_Store
 Thumbs.db
 desktop.ini
-
