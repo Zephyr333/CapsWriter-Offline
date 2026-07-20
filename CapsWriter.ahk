@@ -310,27 +310,70 @@ EnsurePortUsable()
     return true
 
   oldPort := serverPort
-  Loop 83
+  candidate := RequestAvailableTcpPort(&candidateError)
+  if (candidate > 0)
   {
-    candidate := 6016 + A_Index
-    if (candidate = oldPort)
-      continue
-
-    if TestTcpPortBindable(candidate, &candidateError)
+    if !SetConfigPorts(candidate)
     {
-      if !SetConfigPorts(candidate)
-      {
-        MsgBox("发现可用端口 " candidate "，但配置文件写入失败。", "端口修复失败", "Iconx")
-        return false
-      }
-      serverPort := candidate
-      MsgBox("端口 " oldPort " 当前不可用（Winsock 错误 " bindError "）。`n已自动切换 Server 与 Client 到 " candidate "。", "端口已自动修复", "Iconi")
-      return true
+      MsgBox("Windows 已分配可用端口 " candidate "，但配置文件写入失败。", "端口修复失败", "Iconx")
+      return false
     }
+    serverPort := candidate
+    TrayTip("端口 " oldPort " 当前不可用，Windows 已自动分配并同步到 " candidate "。", "CapsWriter")
+    return true
   }
 
-  MsgBox("端口 " oldPort " 不可用，并且 6017–6099 内没有找到可用端口。", "启动失败", "Iconx")
+  MsgBox("端口 " oldPort " 不可用，并且 Windows 未能自动分配新端口。`n原端口错误：" bindError "；分配错误：" candidateError, "启动失败", "Iconx")
   return false
+}
+
+RequestAvailableTcpPort(&errorCode)
+{
+  errorCode := 0
+  wsaData := Buffer(408, 0)
+  if DllCall("Ws2_32\WSAStartup", "UShort", 0x0202, "Ptr", wsaData.Ptr, "Int") != 0
+  {
+    errorCode := -1
+    return 0
+  }
+
+  sock := DllCall("Ws2_32\socket", "Int", 2, "Int", 1, "Int", 6, "Ptr")
+  if (sock = -1)
+  {
+    errorCode := DllCall("Ws2_32\WSAGetLastError", "Int")
+    DllCall("Ws2_32\WSACleanup")
+    return 0
+  }
+
+  sockaddr := Buffer(16, 0)
+  NumPut("UShort", 2, sockaddr, 0)
+  ; 端口 0 表示请 Windows 从当前可用且未被系统排除的范围中分配端口。
+  NumPut("UShort", 0, sockaddr, 2)
+  NumPut("UInt", 0, sockaddr, 4)
+
+  if DllCall("Ws2_32\bind", "Ptr", sock, "Ptr", sockaddr.Ptr, "Int", 16, "Int") != 0
+  {
+    errorCode := DllCall("Ws2_32\WSAGetLastError", "Int")
+    DllCall("Ws2_32\closesocket", "Ptr", sock)
+    DllCall("Ws2_32\WSACleanup")
+    return 0
+  }
+
+  addrLen := Buffer(4, 0)
+  NumPut("Int", 16, addrLen, 0)
+  if DllCall("Ws2_32\getsockname", "Ptr", sock, "Ptr", sockaddr.Ptr, "Ptr", addrLen.Ptr, "Int") != 0
+  {
+    errorCode := DllCall("Ws2_32\WSAGetLastError", "Int")
+    DllCall("Ws2_32\closesocket", "Ptr", sock)
+    DllCall("Ws2_32\WSACleanup")
+    return 0
+  }
+
+  networkPort := NumGet(sockaddr, 2, "UShort")
+  port := DllCall("Ws2_32\ntohs", "UShort", networkPort, "UShort")
+  DllCall("Ws2_32\closesocket", "Ptr", sock)
+  DllCall("Ws2_32\WSACleanup")
+  return port
 }
 
 SetConfigPorts(port)
