@@ -40,7 +40,7 @@ class AudioStreamManager:
     Attributes:
         state: 客户端状态实例
         sample_rate: 采样率（默认 48000Hz）
-        block_duration: 每个数据块的时长（秒，默认 0.05s）
+        block_duration: 每个数据块的时长（秒，默认 0.02s）
     """
 
     SAMPLE_RATE = 48000
