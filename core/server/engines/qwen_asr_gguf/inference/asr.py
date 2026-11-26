@@ -117,7 +117,7 @@ class QwenASREngine:
         prefix_text: str, 
         rollback_num: int,
         is_last_chunk: bool = False, 
-        temperature: float = 0.0, 
+        temperature: float = 0.0,
         streaming: bool = True, 
         ban_mask: Optional[np.ndarray] = None,
     ) -> DecodeResult:

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('Runtime', 'Full')]
     [string]$Edition = 'Runtime',
@@ -59,7 +59,7 @@ function Copy-ReleaseDirectory {
 function Get-DefaultVersion {
     if (Test-Path -LiteralPath $StatePath) {
         $state = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.9' }
+        if ($state.stable_tag) { return ([string]$state.stable_tag).TrimStart('v') + '-custom.10' }
     }
     return 'custom'
 }
