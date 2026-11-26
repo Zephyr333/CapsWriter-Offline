@@ -206,7 +206,7 @@ def try_reduce_numerical(tokens, original_text):
     if unit in ('万', '亿'):
         stripped_text = original_text
 
-    if not stripped_text or stripped_text.endswith('点'):
+    if not stripped_text or stripped_text.startswith('点') or stripped_text.endswith('点'):
         return None
 
     stripped_tokens = tokenize(stripped_text)
@@ -215,6 +215,12 @@ def try_reduce_numerical(tokens, original_text):
 
     # 纯数字解析 (不含十百千万亿的大数流)
     if all(t.type in ('DIGIT', 'ZERO', 'DOT') for t in stripped_tokens):
+        # 拦截 2 位纯数字叠字（如 唯一一个/统一一下/一一对应/两两配对/五五开）
+        if (
+            (len(stripped_text) == 2 and stripped_text[0] == stripped_text[1] and stripped_text[0] != '零')
+            or (len(original_text) == 2 and original_text[0] == original_text[1] and original_text[0] != '零')
+        ):
+            return None
         return convert_pure_num(original_text)
 
     # 通用 parse_sequence 规约
@@ -230,18 +236,34 @@ def try_reduce_range(tokens, original):
 # 主替换入口 (Pipeline Entry)
 # ============================================================
 
+def _is_covered_by_idiom(text: str, start: int, end: int) -> bool:
+    """检查 [start, end) 处的匹配是否被 idioms 黑名单中的某个词完整覆盖"""
+    if not idioms:
+        return False
+    match_len = end - start
+    text_len = len(text)
+    for idiom in idioms:
+        idiom_len = len(idiom)
+        if match_len > idiom_len:
+            continue
+        search_from = max(0, end - idiom_len)
+        search_to = min(text_len, start + idiom_len)
+        pos = text.find(idiom, search_from, search_to)
+        while pos != -1:
+            if pos <= start and end <= pos + idiom_len:
+                return True
+            pos = text.find(idiom, pos + 1, search_to)
+    return False
+
+
 def replace(match):
     """主替换函数 (AST 规约入口)"""
     string = match.string
-    l_pos, r_pos = match.regs[2]
-    l_pos = max(l_pos - 2, 0)
+    match_start, match_end = match.regs[2]
     head = match.group(1)
     original = match.group(2)
 
-    if idioms and any(
-        string.find(idiom) in range(l_pos, r_pos) and len(original) <= len(idiom)
-        for idiom in idioms
-    ):
+    if _is_covered_by_idiom(string, match_start, match_end):
         final = original
 
     elif fuzzy_regex.search(original):

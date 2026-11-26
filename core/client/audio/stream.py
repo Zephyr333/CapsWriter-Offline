@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
 import threading
+from collections import deque
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
@@ -42,7 +44,9 @@ class AudioStreamManager:
     """
 
     SAMPLE_RATE = 48000
-    BLOCK_DURATION = 0.05  # 50ms
+    BLOCK_DURATION = 0.02  # 20ms
+    PRE_ROLL_BLOCKS = 6    # 120ms 预录缓冲
+    POST_ROLL_BLOCKS = 8   # 160ms 尾音排空缓冲
 
     def __init__(self, app: CapsWriterClient):
         """
@@ -54,11 +58,73 @@ class AudioStreamManager:
         self.app = app
         self._channels = 1
         self._running = False  # 标志是否应该运行
+        self._session_lock = threading.Lock()
+        self._pre_roll = deque(maxlen=self.PRE_ROLL_BLOCKS)
+        self._active_session: Optional[dict] = None
+        self._next_session_id: int = 0
 
     @property
     def state(self) -> ClientState:
         """快捷访问状态单例"""
         return self.app.state
+
+    def _enqueue(self, queue: asyncio.Queue, item: dict) -> None:
+        """线程安全地按 FIFO 顺序投递消息到指定会话队列"""
+        loop = getattr(self.app, 'loop', None)
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        else:
+            queue.put_nowait(item)
+
+    def begin_session(self, start_time: float) -> asyncio.Queue:
+        """
+        开启新录音会话：立即收尾任何仍在排空的旧会话，注入 Pre-roll 预录缓冲，并返回新会话专属队列。
+        """
+        with self._session_lock:
+            if self._active_session is not None:
+                old_q = self._active_session['queue']
+                self._enqueue(old_q, {'type': 'finish', 'time': start_time, 'data': None})
+                self._active_session = None
+
+            self._next_session_id += 1
+            sid = self._next_session_id
+            q: asyncio.Queue = asyncio.Queue()
+            self._enqueue(q, {'type': 'begin', 'time': start_time, 'data': None})
+            for ts, chunk in self._pre_roll:
+                self._enqueue(q, {'type': 'data', 'time': ts, 'data': chunk})
+            self._pre_roll.clear()
+
+            self._active_session = {
+                'id': sid,
+                'queue': q,
+                'draining': False,
+                'post_remaining': 0,
+            }
+            return q
+
+    def finish_session(self, session_queue: Optional[asyncio.Queue]) -> None:
+        """结束录音会话：进入 Post-roll 排空期以收齐驱动管线尾音，若流未运行则立即收尾。"""
+        if session_queue is None:
+            return
+        with self._session_lock:
+            session = self._active_session
+            if session is None or session['queue'] is not session_queue or session['draining']:
+                return
+            if not self._running:
+                self._enqueue(session_queue, {'type': 'finish', 'time': time.time(), 'data': None})
+                self._active_session = None
+            else:
+                session['draining'] = True
+                session['post_remaining'] = self.POST_ROLL_BLOCKS
+
+    def cancel_session(self, session_queue: Optional[asyncio.Queue]) -> None:
+        """取消录音会话（如短按），立刻丢弃当前会话状态，避免残留帧污染后续录音。"""
+        if session_queue is None:
+            return
+        with self._session_lock:
+            session = self._active_session
+            if session is not None and session['queue'] is session_queue:
+                self._active_session = None
 
     def _audio_callback(
         self,
@@ -70,24 +136,29 @@ class AudioStreamManager:
         """
         音频数据回调函数
 
-        当音频流接收到新数据时调用，将数据放入异步队列中。
+        空闲时持续维护 Pre-roll 环形缓冲；录音中或 Post-roll 排空期按会话投递数据块。
         """
-        # 只在录音状态时处理数据
-        if not self.state.recording:
-            return
+        now = time.time()
+        chunk = indata.copy()
 
-        import asyncio
+        with self._session_lock:
+            session = self._active_session
+            if session is None:
+                self._pre_roll.append((now, chunk))
+                return
 
-        # 将数据放入队列
-        if self.app.loop and self.state.queue_in:
-            asyncio.run_coroutine_threadsafe(
-                self.state.queue_in.put({
-                    'type': 'data',
-                    'time': time.time(),
-                    'data': indata.copy(),
-                }),
-                self.app.loop
-            )
+            q = session['queue']
+            self._enqueue(q, {
+                'type': 'data',
+                'time': now,
+                'data': chunk,
+            })
+
+            if session['draining']:
+                session['post_remaining'] -= 1
+                if session['post_remaining'] <= 0:
+                    self._enqueue(q, {'type': 'finish', 'time': now, 'data': None})
+                    self._active_session = None
 
     def _on_stream_finished(self) -> None:
         """音频流结束回调"""
@@ -170,6 +241,16 @@ class AudioStreamManager:
             return
 
         self._running = False  # 标记为停止
+        with self._session_lock:
+            if self._active_session is not None:
+                self._enqueue(self._active_session['queue'], {
+                    'type': 'finish',
+                    'time': time.time(),
+                    'data': None,
+                })
+                self._active_session = None
+            self._pre_roll.clear()
+
         if self.state.stream is not None:
             try:
                 self.state.stream.close()

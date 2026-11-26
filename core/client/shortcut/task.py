@@ -46,6 +46,7 @@ class ShortcutTask:
         self.task: Optional[asyncio.Future] = None
         self.recording_start_time: float = 0.0
         self.is_recording: bool = False
+        self._session_queue: Optional[asyncio.Queue] = None
 
         # hold_mode 状态跟踪
         self.pressed: bool = False
@@ -63,12 +64,12 @@ class ShortcutTask:
         """快捷访问状态单例"""
         return self.app.state
 
-    def _get_recorder(self) -> AudioRecorder:
+    def _get_recorder(self, session_queue: Optional[asyncio.Queue] = None) -> AudioRecorder:
         """获取 AudioRecorder 实例"""
         if self._recorder_class is None:
             from core.client.audio.recorder import AudioRecorder
             self._recorder_class = AudioRecorder
-        return self._recorder_class(self.app)
+        return self._recorder_class(self.app, session_queue=session_queue)
 
     def launch(self) -> None:
         """启动录音任务"""
@@ -78,20 +79,17 @@ class ShortcutTask:
         self.recording_start_time = time.time()
         self.is_recording = True
 
-        # 将开始标志放入队列
-        asyncio.run_coroutine_threadsafe(
-            self.state.queue_in.put({'type': 'begin', 'time': self.recording_start_time, 'data': None}),
-            self.app.loop
-        )
+        # 开启独立录音会话队列（含 Pre-roll 预录缓冲）
+        self._session_queue = self.app.stream.begin_session(self.recording_start_time)
 
-        # 更新录音状态
+        # 更新录音状态（兼容 udp_control 等外部读取）
         self.state.start_recording(self.recording_start_time)
 
         # 打印动画：正在录音
         self._status.start()
 
         # 启动识别任务
-        recorder = self._get_recorder()
+        recorder = self._get_recorder(self._session_queue)
         self.task = asyncio.run_coroutine_threadsafe(
             recorder.record_and_send(),
             self.app.loop,
@@ -102,28 +100,24 @@ class ShortcutTask:
         logger.debug(f"[{self.shortcut.key}] 取消录音任务（时间过短）")
 
         self.is_recording = False
+        self.app.stream.cancel_session(self._session_queue)
+        self._session_queue = None
         self.state.stop_recording()
         self._status.stop()
 
-        self.task.cancel()
-        self.task = None
+        if self.task is not None:
+            self.task.cancel()
+            self.task = None
 
     def finish(self) -> None:
         """完成录音任务"""
         logger.info(f"[{self.shortcut.key}] 释放：完成录音")
 
         self.is_recording = False
+        self.app.stream.finish_session(self._session_queue)
+        self._session_queue = None
         self.state.stop_recording()
         self._status.stop()
-
-        asyncio.run_coroutine_threadsafe(
-            self.state.queue_in.put({
-                'type': 'finish',
-                'time': time.time(),
-                'data': None
-            }),
-            self.app.loop
-        )
 
         # 执行 restore（可恢复按键 + 非阻塞模式）
         # 阻塞模式下按键不会发送到系统，状态不会改变，不需要恢复

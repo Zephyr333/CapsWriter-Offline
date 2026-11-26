@@ -34,10 +34,11 @@ class InferencePipeline:
         context: Optional[str] = None,
         verbose: bool = True,
         reporter: Optional[DisplayReporter] = None,
-        temperature: float = 0.3,
+        temperature: float = 0.0,
         top_p: float = 1.0,
         top_k: int = 50,
-        timestamp_offset: float = -0.24
+        timestamp_offset: float = -0.24,
+        restrict_zh_en: bool = False,
     ) -> DecodeResult:
         
         reporter = reporter or _SILENT_REPORTER
@@ -91,7 +92,8 @@ class InferencePipeline:
             llm_res = self.llm_decoder.decode(
                 full_embd, n_input_tokens, self.models.config.n_predict, 
                 stream_output=verbose, reporter=reporter,
-                temperature=current_temp, top_p=top_p, top_k=top_k
+                temperature=current_temp, top_p=top_p, top_k=top_k,
+                restrict_zh_en=restrict_zh_en,
             )
             if not llm_res.is_aborted: break    # 正常解码就跳出循环
             llm_res.text += "====解码有误，强制熔断===="

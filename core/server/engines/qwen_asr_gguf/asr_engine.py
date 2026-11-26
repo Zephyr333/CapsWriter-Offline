@@ -5,7 +5,7 @@ from typing import Optional, List
 from .inference.asr import QwenASREngine as QwenInternalEngine
 from .inference.schema import ASREngineConfig, MsgType, StreamingMessage
 from ..base import BaseASREngine, RecognitionStream, EngineCapabilities, RecognitionResult
-from ..language import get_language, ENGINE_QWEN_ASR
+from ..language import get_language, is_zh_en_mode, ENGINE_QWEN_ASR
 
 
 class QwenASRStream(RecognitionStream):
@@ -43,7 +43,7 @@ class QwenASREngine(BaseASREngine):
         stream: QwenASRStream, 
         context: Optional[str] = None,
         language: Optional[str] = None,
-        temperature: float = 0.4,
+        temperature: float = 0.0,
         **kwargs
     ):
         """
@@ -60,11 +60,23 @@ class QwenASREngine(BaseASREngine):
         if len(audio_data) > max_samples:
             audio_data = audio_data[:max_samples]
 
+        # 为音频首尾补充真实静音（前 0.25s + 后 0.35s），隔离 STFT reflect 边界并补齐短音频停顿结构
+        pad_head = int(0.25 * sr)
+        pad_tail = int(0.35 * sr)
+        if len(audio_data) + pad_head + pad_tail > max_samples:
+            avail = max(0, max_samples - len(audio_data))
+            pad_head = min(pad_head, avail // 2)
+            pad_tail = min(pad_tail, avail - pad_head)
+        if pad_head > 0 or pad_tail > 0:
+            audio_data = np.pad(audio_data, (pad_head, pad_tail), mode='constant')
+
         # 1. 提交编码任务（同步调用）
         audio_embd, enc_time = self.engine.encoder.encode(audio_data)
         
         # 3. 构造 Prompt 并解码（语言映射：统一代码 → Qwen3 英文明称）
+        restrict_zh_en = is_zh_en_mode(language)
         mapped_lang = get_language(ENGINE_QWEN_ASR, language) if language else None
+        ban_mask = self.engine.get_zh_en_ban_mask() if restrict_zh_en else None
         full_embd = self.engine._build_prompt_embd(
             audio_embd=audio_embd,
             prefix_text="", # 这里的 prefix_text 是 Assistant 已说的内容，流式分段时通常为空或使用 context
@@ -80,6 +92,7 @@ class QwenASREngine(BaseASREngine):
             is_last_chunk=True, 
             temperature=temperature, 
             streaming=False, 
+            ban_mask=ban_mask,
         )
 
         # 5. 更新结果

@@ -12,7 +12,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 客户端配置
 class ClientConfig:
     addr = '127.0.0.1'          # Server 地址
-    port = '6019'               # Server 端口
+    port = '9617'               # Server 端口
 
     # 快捷键配置列表
     shortcuts = [
@@ -44,7 +44,7 @@ class ClientConfig:
     audio_name_len = 20         # 将录音识别结果的前多少个字存储到录音文件名中，建议不要超过200
 
     context = ''                # 提示词上下文，用于辅助 Fun-ASR-Nano 模型识别（例如输入人名、地名、专业术语等）
-    language = 'auto'           # 识别语言：'auto', 'chinese', 'english', 'japanese' 等（各引擎支持范围不同）
+    language = 'zh_en'          # 识别语言：'auto', 'zh_en'（仅中英）, 'chinese', 'english', 'japanese' 等（各引擎支持范围不同）
 
     trash_punc = '，。,.'       # 识别结果要消除的末尾标点
     trash_punc_thresh = 8       # 识别结果的单词数量低于阈值时，强制去除末尾标点

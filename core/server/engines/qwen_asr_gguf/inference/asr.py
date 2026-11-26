@@ -13,7 +13,8 @@ from typing import Optional, List
 from .schema import MsgType, StreamingMessage, DecodeResult, ASREngineConfig, TranscribeResult, ForcedAlignItem, ForcedAlignResult
 from .utils import normalize_language_name, validate_language
 from .encoder import QwenAudioEncoder
-from . import llama
+from . import llama, logger
+from ...zh_en_filter import build_llama_zh_en_ban_mask, apply_ban_mask_to_logits
 
 @dataclasses.dataclass
 class ASRS_Segment:
@@ -62,6 +63,24 @@ class QwenASREngine:
         self.ID_AUDIO_START = self.model.token_to_id("<|audio_start|>")
         self.ID_AUDIO_END = self.model.token_to_id("<|audio_end|>")
         self.ID_ASR_TEXT = self.model.token_to_id("<asr_text>")
+        self._zh_en_ban_mask: Optional[np.ndarray] = None
+
+    def get_zh_en_ban_mask(self) -> np.ndarray:
+        """懒加载并缓存仅限中英文的词表屏蔽掩码。"""
+        if self._zh_en_ban_mask is None:
+            t0 = time.perf_counter()
+            self._zh_en_ban_mask = build_llama_zh_en_ban_mask(
+                llama,
+                self.model.vocab,
+                protected_token_ids=(self.model.eos_token, self.ID_IM_END),
+            )
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            banned_cnt = int(np.count_nonzero(self._zh_en_ban_mask))
+            total_cnt = int(self._zh_en_ban_mask.shape[0])
+            logger.info(
+                f"[QwenASR] 已初始化 zh_en 词表屏蔽掩码：屏蔽 {banned_cnt}/{total_cnt} tokens ({elapsed_ms:.1f}ms)"
+            )
+        return self._zh_en_ban_mask
 
     def shutdown(self):
         if self.verbose: print("--- [QwenASR] 引擎已关闭 ---")
@@ -98,8 +117,9 @@ class QwenASREngine:
         prefix_text: str, 
         rollback_num: int,
         is_last_chunk: bool = False, 
-        temperature: float = 0.4, 
+        temperature: float = 0.0, 
         streaming: bool = True, 
+        ban_mask: Optional[np.ndarray] = None,
     ) -> DecodeResult:
         """底层方法：执行单次 LLM 生成循环（物理推理）"""
         result = DecodeResult()
@@ -126,7 +146,9 @@ class QwenASREngine:
         
         # 每次解码使用新的随机种子
         seed = int(np.random.randint(0, 2**31 - 1))
-        sampler = llama.LlamaSampler(temperature=temperature, seed=seed)
+        sampler = llama.LlamaSampler(temperature=temperature, min_p=0.05, seed=seed)
+        if ban_mask is not None:
+            apply_ban_mask_to_logits(self.ctx, ban_mask)
         last_sampled_token = sampler.sample(self.ctx.ptr)
         for _ in range(512): # Max new tokens per chunk
             if last_sampled_token in [self.model.eos_token, self.ID_IM_END]:
@@ -150,6 +172,8 @@ class QwenASREngine:
                     result.is_aborted = True
                     break
             
+            if ban_mask is not None:
+                apply_ban_mask_to_logits(self.ctx, ban_mask)
             last_sampled_token = sampler.sample(self.ctx.ptr)
             n_gen_tokens += 1
             
@@ -188,10 +212,19 @@ class QwenASREngine:
         is_last_chunk: bool, 
         temperature: float, 
         streaming: bool = True, 
+        ban_mask: Optional[np.ndarray] = None,
     ) -> DecodeResult:
         """带熔断加温重试的高层推理封装"""
         for i in range(4):
-            res = self._decode(full_embd, prefix_text, rollback_num, is_last_chunk, temperature, streaming=streaming)
+            res = self._decode(
+                full_embd,
+                prefix_text,
+                rollback_num,
+                is_last_chunk,
+                temperature,
+                streaming=streaming,
+                ban_mask=ban_mask,
+            )
             if not res.is_aborted:
                 break
             temperature += 0.3
@@ -222,7 +255,7 @@ class QwenASREngine:
         context: Optional[str] = None, 
         start_second: float = 0.0,
         duration: float = 0.0,
-        temperature: float = 0.4,
+        temperature: float = 0.0,
         rollback_num: int = 5
     ) -> TranscribeResult:
         """运行完整转录流水线 (从文件加载音频)"""
@@ -246,7 +279,7 @@ class QwenASREngine:
         language: Optional[str],
         chunk_size_sec: float = 40.0,
         memory_chunks: int = 2,
-        temperature: float = 0.4,
+        temperature: float = 0.0,
         rollback_num: int = 5
     ) -> TranscribeResult:
         """运行完整转录流水线 (三级流水线：i+1 预取, i 识别, i-1 对齐)"""

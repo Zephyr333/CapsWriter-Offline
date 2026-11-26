@@ -28,5 +28,10 @@ DirectML
 TensorFlow
 Transformer
 
-# 从旧版 hot-rectify.txt 迁移
-Do you know Claude Code? It is used for writing code | Do you know cloud code? It is used for writing code
+对味
+会话
+ChatGPT
+Obsidian
+元对话
+元认知
+精炼

@@ -170,10 +170,6 @@ def _parse_atomic(tokens, i):
     if t.type == 'ZERO':
         return (0, 1)
 
-    # 百千万亿 单独
-    if t.type in ('HUNDRED', 'THOUSAND', 'TEN_THOUSAND', 'HUNDRED_MILLION'):
-        return (t.value, 1)
-
     return None
 
 

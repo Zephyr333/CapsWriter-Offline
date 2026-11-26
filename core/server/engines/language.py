@@ -24,6 +24,13 @@ LANGUAGE_MAP: Dict[str, Dict[str, Optional[str]]] = {
         "qwen_asr": None,
         "aligner": None,
     },
+    "zh_en": {                              # 仅限中英文（自动检测 + 词表屏蔽非中英字符）
+        "paraformer": None,
+        "sensevoice": "auto",
+        "fun_asr_nano": None,
+        "qwen_asr": None,
+        "aligner": "Chinese",
+    },
     "chinese": {                            # 中文
         "paraformer": None,
         "sensevoice": "zh",
@@ -249,6 +256,13 @@ ENGINE_PARAFORMER = "paraformer"
 ENGINE_ALIGNER = "aligner"
 
 ALL_ENGINES = [ENGINE_PARAFORMER, ENGINE_SENSEVOICE, ENGINE_FUN_ASR_NANO, ENGINE_QWEN_ASR, ENGINE_ALIGNER]
+
+LANG_ZH_EN = "zh_en"
+
+
+def is_zh_en_mode(unified_code: Optional[str]) -> bool:
+    """判断是否为仅限中英文过滤模式"""
+    return bool(unified_code and unified_code.strip().lower() == LANG_ZH_EN)
 
 
 # ── 工具函数 ──

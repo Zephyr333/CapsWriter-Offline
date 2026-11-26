@@ -186,7 +186,8 @@ class QwenAudioEncoder:
         # 1. 必须 Pad 到 100 的倍数
         pad_len = (100 - (T % 100)) % 100
         if pad_len > 0:
-            mel = np.pad(mel, ((0,0), (0, pad_len)), mode='constant')
+            pad_val = mel.dtype.type(float(mel.min())) if mel.size > 0 else mel.dtype.type(-1.0)
+            mel = np.pad(mel, ((0, 0), (0, pad_len)), mode='constant', constant_values=pad_val)
         
         # 增加 batch 维 -> (1, 128, T_padded)
         mel_input = mel[np.newaxis, ...]
