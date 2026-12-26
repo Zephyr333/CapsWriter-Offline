@@ -7,9 +7,13 @@ from uuid import UUID
 user = C.WinDLL("user32")
 ole = C.OleDLL("ole32")
 ole.CoUninitialize.restype = None
+_ole_raw = C.WinDLL("ole32")
 automation = C.WinDLL("oleaut32")
 ptr = C.c_void_p
 integer = C.c_int
+_ole_raw.CoInitializeEx.argtypes = (ptr, W.DWORD)
+_ole_raw.CoInitializeEx.restype = C.c_long
+_RPC_E_CHANGED_MODE = 0x80010106
 user.GetForegroundWindow.restype = W.HWND
 user.GetAncestor.argtypes = (W.HWND, W.UINT)
 user.GetAncestor.restype = W.HWND
@@ -21,6 +25,38 @@ user.IsWindowEnabled.argtypes = (W.HWND,)
 user.IsWindowVisible.argtypes = (W.HWND,)
 user.SendMessageTimeoutW.argtypes = (W.HWND, W.UINT, W.WPARAM, W.LPARAM,
                                     W.UINT, W.UINT, C.POINTER(C.c_size_t))
+
+_DENY = object()
+
+_SHELL_CLASSES = {
+    "progman",
+    "workerw",
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+    "notifyiconoverflowwindow",
+    "toplevelwindowforoverflowxamlisland",
+}
+
+_NON_INPUT_WIN32_CLASSES = {
+    "#32768",
+    "button",
+    "static",
+    "syslistview32",
+    "systreeview32",
+    "systabcontrol32",
+    "toolbarwindow32",
+    "scrollbar",
+    "msctls_trackbar32",
+    "sysheader32",
+    "syslink",
+}
+
+_NON_INPUT_CONTROL_TYPES = {
+    50000, 50001, 50002, 50005, 50006, 50007, 50008, 50009, 50010,
+    50011, 50012, 50013, 50014, 50015, 50017, 50018, 50019, 50020,
+    50021, 50022, 50023, 50024, 50027, 50031, 50034, 50035,
+    50037, 50038, 50039, 50040,
+}
 
 
 class _GuiInfo(C.Structure):
@@ -41,6 +77,40 @@ def _windows():
 
 def still_focused(target):
     return bool(target and _windows() == target[:2])
+
+
+def _class_name(hwnd):
+    name = C.create_unicode_buffer(128)
+    user.GetClassNameW(hwnd, name, len(name))
+    return name.value.lower()
+
+
+def _pack_lparam(point):
+    x, y = point
+    return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+
+def _is_non_client_click(hit, active, point):
+    lparam = _pack_lparam(point)
+    hit_code = C.c_size_t()
+    if not user.SendMessageTimeoutW(hit, 0x0084, 0, lparam, 2, 40, C.byref(hit_code)):
+        return False
+    code = C.c_ssize_t(hit_code.value).value
+    if code == -1 and active and hit != active:  # HTTRANSPARENT，回退到顶层窗口判定
+        if not user.SendMessageTimeoutW(active, 0x0084, 0, lparam, 2, 40, C.byref(hit_code)):
+            return False
+        code = C.c_ssize_t(hit_code.value).value
+    return code != 1  # HTCLIENT
+
+
+def _init_com(stack):
+    hr = _ole_raw.CoInitializeEx(None, 0)  # 工作线程 MTA
+    if hr >= 0:
+        stack.callback(ole.CoUninitialize)
+        return True
+    if (hr & 0xFFFFFFFF) == _RPC_E_CHANGED_MODE:
+        return True
+    return False
 
 
 # IUIAutomation2 (Windows 8+). 使用系统 COM 接口，无需给冻结客户端安装 comtypes。
@@ -90,57 +160,112 @@ def _runtime_id(element):
         automation.SafeArrayDestroy(array)
 
 
-def _writable(stack, element):
-    # ValuePattern.IsReadOnly 优先。富文本控件可能只提供 TextPattern。
+def _read_cached_bool(element, prop_id):
     variant = (C.c_uint16 * 12)()
     try:
-        # GetCachedPropertyValueEx(..., ignoreDefaultValue=True)。缺失属性不能当成可写。
-        _call(element, 13, integer(30046), integer(1), C.pointer(variant))
-        if variant[0] == 11:
-            return variant[4] == 0
-    finally:
-        automation.VariantClear(C.byref(variant))
-    text = _interface(stack, element, 14, integer(10014), C.c_char_p(_TEXT))
-    if not text:
-        return False
-    document = _interface(stack, text, 7)  # DocumentRange
-    if not document:
-        return False
-    variant = (C.c_uint16 * 12)()
-    try:
-        _call(document, 9, integer(40015), C.pointer(variant))  # IsReadOnlyAttribute
-        return variant[0] == 11 and variant[4] == 0  # VT_BOOL == VARIANT_FALSE
+        # GetCachedPropertyValueEx(..., ignoreDefaultValue=True)。
+        _call(element, 13, integer(prop_id), integer(1), C.pointer(variant))
+        if variant[0] == 11:  # VT_BOOL
+            return variant[4] != 0
+        return None
     finally:
         automation.VariantClear(C.byref(variant))
 
 
-def _uia(point):
-    with ExitStack() as stack:
-        ole.CoInitializeEx(None, 0)  # 工作线程 MTA
-        stack.callback(ole.CoUninitialize)
-        client = ptr()
-        ole.CoCreateInstance(_CLSID, None, 1, _IID, C.byref(client))
-        stack.callback(_call, client, 2)
-        _call(client, 61, integer(300))  # ConnectionTimeout
-        _call(client, 63, integer(300))  # TransactionTimeout
-        # 一次跨进程查询带回所需属性。只缓存本次检测，写入前重新取快照。
-        request = _interface(stack, client, 20)  # CreateCacheRequest
-        if not request:
+def _read_cached_bstr(element, prop_id):
+    variant = (C.c_uint16 * 12)()
+    try:
+        _call(element, 13, integer(prop_id), integer(1), C.pointer(variant))
+        if variant[0] == 8:  # VT_BSTR
+            return C.cast(C.byref(variant, 8), C.POINTER(C.c_wchar_p)).contents.value
+        return None
+    finally:
+        automation.VariantClear(C.byref(variant))
+
+
+def _aria_readonly(aria_properties):
+    if not aria_properties:
+        return False
+    for entry in aria_properties.split(";"):
+        key, sep, value = entry.partition("=")
+        if sep and key.strip().lower() == "readonly" and value.strip().lower() == "true":
+            return True
+    return False
+
+
+def _read_text_readonly(stack, element):
+    try:
+        text = _interface(stack, element, 16, integer(10014), C.c_char_p(_TEXT))  # GetCurrentPatternAs
+        if not text:
             return None
-        for prop in (30003, 30008, 30010, 30019, 30022, 30001, 30046):
-            _call(request, 3, integer(prop))
-        element = _interface(stack, client, 12, request)  # GetFocusedElementBuildCache
-        if not element or _read(element, 53) not in (50004, 50030):  # Edit, Document
+        document = _interface(stack, text, 7)  # DocumentRange
+        if not document:
             return None
-        if (not _read(element, 58) or not _read(element, 60)
-                or _read(element, 67) or _read(element, 70)):
-            return None  # 无焦点、禁用、密码、不可见
-        if point is not None:
-            rect = _read(element, 75, W.RECT)
-            x, y = point
-            if not (rect.left <= x < rect.right and rect.top <= y < rect.bottom):
+        variant = (C.c_uint16 * 12)()
+        try:
+            _call(document, 9, integer(40015), C.pointer(variant))  # IsReadOnlyAttribute
+            if variant[0] == 11:  # VT_BOOL
+                return variant[4] != 0
+            return None
+        finally:
+            automation.VariantClear(C.byref(variant))
+    except OSError:
+        return None
+
+
+def _evaluate_uia_element(control_type, has_focus, is_enabled, is_password,
+                          value_readonly, aria_properties, text_readonly):
+    """基于黑名单评估 UIA 元素是否允许输入。返回 False 表示明确拒绝，True 表示放行。"""
+    if not has_focus or not is_enabled or is_password:
+        return False
+    if control_type in _NON_INPUT_CONTROL_TYPES:
+        return False
+    if value_readonly is not None:
+        return not bool(value_readonly)
+    if _aria_readonly(aria_properties):
+        return False
+    if text_readonly is True:
+        return False
+    return True
+
+
+def _uia():
+    """探测 UIA 焦点元素：返回 _DENY(明确不可输入)、控件标识(允许)或 None(无法确认)。"""
+    try:
+        with ExitStack() as stack:
+            if not _init_com(stack):
                 return None
-        return _runtime_id(element) if _writable(stack, element) else None
+            client = ptr()
+            ole.CoCreateInstance(_CLSID, None, 1, _IID, C.byref(client))
+            stack.callback(_call, client, 2)
+            _call(client, 61, integer(300))  # ConnectionTimeout
+            _call(client, 63, integer(300))  # TransactionTimeout
+            # 一次跨进程查询带回所需属性。只缓存本次检测，写入前重新取快照。
+            request = _interface(stack, client, 20)  # CreateCacheRequest
+            if not request:
+                return None
+            for prop in (30003, 30008, 30010, 30019, 30046, 30102):
+                _call(request, 3, integer(prop))
+            element = _interface(stack, client, 12, request)  # GetFocusedElementBuildCache
+            if not element:
+                return None
+            control_type = _read(element, 53)
+            has_focus = bool(_read(element, 58))
+            is_enabled = bool(_read(element, 60))
+            is_password = bool(_read(element, 67))
+            value_readonly = _read_cached_bool(element, 30046)
+            aria_properties = _read_cached_bstr(element, 30102)
+            text_readonly = None
+            if (has_focus and is_enabled and not is_password
+                    and control_type not in _NON_INPUT_CONTROL_TYPES
+                    and value_readonly is None and not _aria_readonly(aria_properties)):
+                text_readonly = _read_text_readonly(stack, element)
+            if not _evaluate_uia_element(control_type, has_focus, is_enabled, is_password,
+                                         value_readonly, aria_properties, text_readonly):
+                return _DENY
+            return _runtime_id(element) or f"uia:{control_type}"
+    except OSError:
+        return None
 
 
 _set_dpi = getattr(user, "SetThreadDpiAwarenessContext", None)
@@ -160,21 +285,25 @@ def detect_target(point=None):
 
 
 def _detect(point):
-    """返回 (前台窗口, 焦点 HWND, 控件标识)。无法确认时保持等待。"""
+    """返回 (前台窗口, 焦点 HWND, 控件标识)。明确不可输入时返回 None，无法确认时放行。"""
     windows = _windows()
     if not windows:
         return None
     active, focus = windows
     if not user.IsWindowEnabled(focus) or not user.IsWindowVisible(focus):
         return None
+    active_cls = _class_name(active)
+    focus_cls = _class_name(focus)
+    if (active_cls in _SHELL_CLASSES or focus_cls in _SHELL_CLASSES
+            or focus_cls in _NON_INPUT_WIN32_CLASSES):
+        return None
     if point is not None:
         hit = user.WindowFromPhysicalPoint(W.POINT(*point))
         if not hit or user.GetAncestor(hit, 2) != active:
             return None
-    name = C.create_unicode_buffer(128)
-    user.GetClassNameW(focus, name, len(name))
-    cls = name.value.lower()
-    if cls == "edit" or cls.startswith("richedit"):
+        if _is_non_client_click(hit, active, point):
+            return None
+    if focus_cls == "edit" or focus_cls.startswith("richedit"):
         if point is not None and hit != focus:
             return None
         if user.GetWindowLongW(focus, -16) & (0x800 | 0x20):  # ES_READONLY | ES_PASSWORD
@@ -182,7 +311,10 @@ def _detect(point):
         mask = C.c_size_t()
         if not user.SendMessageTimeoutW(focus, 0xD2, 0, 0, 2, 40, C.byref(mask)) or mask.value:
             return None  # EM_GETPASSWORDCHAR
-        identity = cls
+        identity = focus_cls
     else:
-        identity = _uia(point)
-    return (*windows, identity) if identity and windows == _windows() else None
+        uia_result = _uia()
+        if uia_result is _DENY:
+            return None
+        identity = uia_result if uia_result is not None else (focus_cls or "window")
+    return (*windows, identity) if windows == _windows() else None

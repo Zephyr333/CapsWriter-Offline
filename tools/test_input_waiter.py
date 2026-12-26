@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config_client import ClientConfig as Config
 from core.client.output import input_waiter as gate
+from core.client.output import windows_focus as wf
 from core.client.output.text_output import TextOutput
 from core.client.llm.llm_output_typing import handle_typing_mode
 from core.client.shortcut.shortcut_manager import ShortcutManager
@@ -194,6 +195,181 @@ class WaitingTests(unittest.IsolatedAsyncioTestCase):
         self.wait.cancel()
         await asyncio.sleep(.08)
         self.assertFalse(self.sent)
+
+
+class FocusPolicyTests(unittest.TestCase):
+    def test_aria_readonly(self):
+        self.assertTrue(wf._aria_readonly("readonly=true;expanded=false"))
+        self.assertTrue(wf._aria_readonly("expanded=false; ReadOnly = True "))
+        self.assertFalse(wf._aria_readonly("expanded=false;multiline=true"))
+        self.assertFalse(wf._aria_readonly("readonly=false"))
+        self.assertFalse(wf._aria_readonly("notreadonly=true"))
+        self.assertFalse(wf._aria_readonly(None))
+        self.assertFalse(wf._aria_readonly(""))
+
+    def test_evaluate_uia_element(self):
+        # Antigravity-style combobox chat input
+        self.assertTrue(wf._evaluate_uia_element(
+            50003, True, True, False, False,
+            "expanded=false;haspopup=listbox;multiline=true", None
+        ))
+        # Readonly select combobox
+        self.assertFalse(wf._evaluate_uia_element(
+            50003, True, True, False, True, "expanded=false", None
+        ))
+        # Readonly document (Antigravity Document)
+        self.assertFalse(wf._evaluate_uia_element(
+            50030, True, True, False, True, "readonly=true", None
+        ))
+        # Group with unknown Value.IsReadOnly and aria readonly=true
+        self.assertFalse(wf._evaluate_uia_element(
+            50026, True, True, False, None, "readonly=true;expanded=false", None
+        ))
+        # Non-input control types (including Calendar, Text, SemanticZoom, AppBar)
+        for ct in (50000, 50001, 50005, 50007, 50019, 50020, 50039, 50040):
+            self.assertFalse(wf._evaluate_uia_element(
+                ct, True, True, False, None, None, None
+            ))
+        # Password / disabled / unfocused
+        self.assertFalse(wf._evaluate_uia_element(
+            50004, True, True, True, False, None, False
+        ))
+        self.assertFalse(wf._evaluate_uia_element(
+            50004, True, False, False, False, None, False
+        ))
+        self.assertFalse(wf._evaluate_uia_element(
+            50004, False, True, False, False, None, False
+        ))
+        # Fail-open for custom/pane/document/edit with unknown readonly flags
+        for ct in (50004, 50025, 50030, 50033):
+            self.assertTrue(wf._evaluate_uia_element(
+                ct, True, True, False, None, None, None
+            ))
+        # Explicit TextPattern readonly=True denies
+        self.assertFalse(wf._evaluate_uia_element(
+            50030, True, True, False, None, None, True
+        ))
+
+    def test_detect_shell_win32_nonclient_and_uia_fallback(self):
+        classes = {10: "chrome_widgetwin_1", 20: "chrome_widgetwin_1"}
+        nchittest_calls = []
+
+        def fake_send(hwnd, msg, wparam, lparam, flags, timeout, result_ptr):
+            nchittest_calls.append((hwnd, msg, lparam))
+            if msg == 0x0084:
+                result_ptr._obj.value = 1  # HTCLIENT
+                return 1
+            result_ptr._obj.value = 0
+            return 1
+
+        with patch.object(wf, "_windows", lambda: (10, 20)), \
+                patch.object(wf.user, "IsWindowEnabled", lambda h: 1), \
+                patch.object(wf.user, "IsWindowVisible", lambda h: 1), \
+                patch.object(wf, "_class_name", lambda h: classes[h]), \
+                patch.object(wf.user, "WindowFromPhysicalPoint", lambda pt: 20), \
+                patch.object(wf.user, "GetAncestor", lambda h, f: 10), \
+                patch.object(wf.user, "SendMessageTimeoutW", fake_send):
+            # Desktop and Taskbar rejected
+            for shell_cls in ("progman", "workerw", "shell_traywnd"):
+                classes[10], classes[20] = shell_cls, shell_cls
+                with patch.object(wf, "_uia", lambda: (1, 2)):
+                    self.assertIsNone(wf._detect(None))
+
+            # Non-input Win32 controls rejected
+            classes[10], classes[20] = "cabinetwclass", "syslistview32"
+            self.assertIsNone(wf._detect(None))
+            classes[20] = "button"
+            self.assertIsNone(wf._detect(None))
+
+            # Normal window: client click allowed, UIA None fails open
+            classes[10], classes[20] = "chrome_widgetwin_1", "chrome_widgetwin_1"
+            with patch.object(wf, "_uia", lambda: None):
+                self.assertEqual(wf._detect((100, 200)), (10, 20, "chrome_widgetwin_1"))
+
+            # Normal window: UIA _DENY returns None
+            with patch.object(wf, "_uia", lambda: wf._DENY):
+                self.assertIsNone(wf._detect((100, 200)))
+
+            # Negative multi-monitor coordinate packing
+            nchittest_calls.clear()
+            with patch.object(wf, "_uia", lambda: (7, 8)):
+                self.assertEqual(wf._detect((-50, -10)), (10, 20, (7, 8)))
+            self.assertEqual(nchittest_calls[0][2], ((-10 & 0xFFFF) << 16) | (-50 & 0xFFFF))
+
+            # Non-client click (HTCAPTION=2) rejected
+            def fake_caption(hwnd, msg, wparam, lparam, flags, timeout, result_ptr):
+                result_ptr._obj.value = 2
+                return 1
+
+            with patch.object(wf.user, "SendMessageTimeoutW", fake_caption), \
+                    patch.object(wf, "_uia", lambda: (7, 8)):
+                self.assertIsNone(wf._detect((100, 10)))
+
+            # WM_NCHITTEST timeout (returns 0) fails open
+            def fake_timeout(hwnd, msg, wparam, lparam, flags, timeout, result_ptr):
+                return 0
+
+            with patch.object(wf.user, "SendMessageTimeoutW", fake_timeout), \
+                    patch.object(wf, "_uia", lambda: (7, 8)):
+                self.assertEqual(wf._detect((100, 200)), (10, 20, (7, 8)))
+
+
+    def test_init_com_handles_changed_mode_and_failure(self):
+        from contextlib import ExitStack
+        uninit_calls = []
+        with patch.object(wf.ole, "CoUninitialize", lambda: uninit_calls.append(1)):
+            for hr in (0, 1):  # S_OK, S_FALSE
+                uninit_calls.clear()
+                with patch.object(wf._ole_raw, "CoInitializeEx", lambda a, b, hr=hr: hr):
+                    with ExitStack() as stack:
+                        self.assertTrue(wf._init_com(stack))
+                self.assertEqual(len(uninit_calls), 1)
+
+            # RPC_E_CHANGED_MODE (0x80010106): reuse existing apartment, do not uninitialize
+            uninit_calls.clear()
+            with patch.object(wf._ole_raw, "CoInitializeEx", lambda a, b: -2147417850):
+                with ExitStack() as stack:
+                    self.assertTrue(wf._init_com(stack))
+            self.assertEqual(len(uninit_calls), 0)
+
+            # E_FAIL: fail initialization, do not uninitialize
+            uninit_calls.clear()
+            with patch.object(wf._ole_raw, "CoInitializeEx", lambda a, b: -2147467259):
+                with ExitStack() as stack:
+                    self.assertFalse(wf._init_com(stack))
+            self.assertEqual(len(uninit_calls), 0)
+
+    def test_is_non_client_click_httransparent_fallback(self):
+        import ctypes as C
+        transparent = C.c_size_t(-1).value
+        calls = []
+
+        def make_sender(responses):
+            def fake_send(hwnd, msg, wparam, lparam, flags, timeout, result_ptr):
+                calls.append(hwnd)
+                ok, val = responses[hwnd]
+                if ok:
+                    result_ptr._obj.value = val
+                return ok
+            return fake_send
+
+        # WeChat 4.0 case: child returns HTTRANSPARENT (-1), parent returns HTCLIENT (1)
+        calls.clear()
+        with patch.object(wf.user, "SendMessageTimeoutW", make_sender({20: (1, transparent), 10: (1, 1)})):
+            self.assertFalse(wf._is_non_client_click(20, 10, (100, 200)))
+        self.assertEqual(calls, [20, 10])
+
+        # Child returns HTTRANSPARENT (-1), parent returns HTCAPTION (2)
+        calls.clear()
+        with patch.object(wf.user, "SendMessageTimeoutW", make_sender({20: (1, transparent), 10: (1, 2)})):
+            self.assertTrue(wf._is_non_client_click(20, 10, (100, 200)))
+        self.assertEqual(calls, [20, 10])
+
+        # Child returns HTTRANSPARENT (-1), parent times out (0) -> fail-open
+        calls.clear()
+        with patch.object(wf.user, "SendMessageTimeoutW", make_sender({20: (1, transparent), 10: (0, 0)})):
+            self.assertFalse(wf._is_non_client_click(20, 10, (100, 200)))
+        self.assertEqual(calls, [20, 10])
 
 
 if __name__ == "__main__":
