@@ -264,9 +264,10 @@ class ResultProcessor:
             logger.debug(f"检测到兼容性应用: {process_name}，使用粘贴模式")
 
         # 自动回车检测
-        for app, delay in Config.enter_apps:
-            if app.lower() == process_name:
-                asyncio.create_task(_auto_enter(delay))
+        if not self.output.waiter:
+            for app, delay in Config.enter_apps:
+                if app.lower() == process_name:
+                    asyncio.create_task(_auto_enter(delay))
 
         # LLM 处理和输出
         llm_result = None

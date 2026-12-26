@@ -65,7 +65,7 @@ class CapsWriterClient:
         # 4. 初始化 LLM 润色系统
         self.llm = LLMHandler(app=self)
         
-        self.output = TextOutput()
+        self.output = TextOutput(self.loop)
         self.diary = DiaryWriter(base_path=self.base_dir)
 
         # 初始化各管理器
@@ -87,6 +87,8 @@ class CapsWriterClient:
         logger.info("正在执行 CapsWriterClient 资源释放...")
 
         # 1. 停止核心运行组件
+        if self.output.waiter:
+            self.output.waiter.close()
         self.udp.stop()
         self.shortcut.stop()
         self.stream.stop()

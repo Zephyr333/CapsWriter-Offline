@@ -34,6 +34,9 @@ class ClientConfig:
 
     threshold    = 0.3          # 快捷键触发阈值（秒）
 
+    wait_for_input = True           # Windows：无可编辑焦点时等待左键点击，Esc 取消
+    wait_for_input_timeout = 30     # 等待秒数，追加新语音后重新计时
+
     paste        = False        # 是否以写入剪切板然后模拟 Ctrl-V 粘贴的方式输出结果
     restore_clip = True         # 模拟粘贴后是否恢复剪贴板
     paste_apps   = ['WeiXin.exe', 'Telegram.exe']  # 匹配时强制粘贴

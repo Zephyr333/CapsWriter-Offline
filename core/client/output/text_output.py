@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Optional
 import re
+import sys
 
 import keyboard
 
@@ -40,6 +41,12 @@ class TextOutput:
     提供文本输出功能，支持模拟打字和粘贴两种方式。
     """
     
+    def __init__(self, loop=None):
+        self.waiter = None
+        if loop is not None and sys.platform == "win32" and getattr(Config, "wait_for_input", True):
+            from .input_waiter import InputWaiter
+            self.waiter = InputWaiter(loop, self._write_now)
+
     @staticmethod
     def strip_punc(text: str) -> str:
         """
@@ -84,24 +91,23 @@ class TextOutput:
         if not text:
             return
         
+        if self.waiter:
+            epoch = await self.waiter.begin()
+            await self.waiter.finish(text, epoch)
+            return
+
         # 确定输出方式
         if paste is None:
             paste = Config.paste
         
+        await self._write_now(text, paste)
+
+    async def _write_now(self, text, paste, check=None):
         if paste:
-            await self._paste_text(text)
-        else:
-            self._type_text(text)
-    
-    async def _paste_text(self, text: str) -> None:
-        """
-        通过粘贴方式输出文本
-        
-        Args:
-            text: 要粘贴的文本
-        """
-        logger.debug(f"使用粘贴方式输出文本，长度: {len(text)}")
-        await clipboard_paste_text(text, restore_clipboard=Config.restore_clip)
+            return await clipboard_paste_text(text, restore_clipboard=Config.restore_clip,
+                                              check=check)
+        self._type_text(text)
+        return True
     
     def _type_text(self, text: str) -> None:
         """

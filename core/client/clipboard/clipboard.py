@@ -100,19 +100,21 @@ def _send_key_event(vk: int, key_up: bool = False) -> None:
         logger.warning(f"SendInput 发送按键失败 (vk=0x{vk:02X}, key_up={key_up}, err={err})")
 
 
-async def send_paste_shortcut() -> None:
+async def send_paste_shortcut(check=None):
     """发送系统粘贴快捷键（Windows 使用原生 SendInput VK_LCONTROL + VK_V）"""
     if platform.system() == 'Windows':
         _send_key_event(VK_LCONTROL, key_up=False)
         try:
             await asyncio.sleep(0.015)
+            if check is not None and not await check():
+                return False
             _send_key_event(VK_V, key_up=False)
             await asyncio.sleep(0.015)
             _send_key_event(VK_V, key_up=True)
             await asyncio.sleep(0.015)
         finally:
             _send_key_event(VK_LCONTROL, key_up=True)
-        return
+        return True
 
     controller = keyboard.Controller()
     if platform.system() == 'Darwin':
@@ -221,7 +223,7 @@ async def _copy_with_retry(content: str, retries: int = 3, delay: float = 0.02) 
     return False
 
 
-async def paste_text(text: str, restore_clipboard: bool = True):
+async def paste_text(text: str, restore_clipboard: bool = True, check=None):
     """
     通过模拟 Ctrl+V 粘贴文本
 
@@ -230,6 +232,8 @@ async def paste_text(text: str, restore_clipboard: bool = True):
         restore_clipboard: 粘贴后是否恢复原剪贴板内容
     """
     # 保存剪切板
+    originally_empty = (restore_clipboard and platform.system() == "Windows"
+                        and _user32.CountClipboardFormats() == 0)
     original = ''
     if restore_clipboard:
         try:
@@ -241,16 +245,23 @@ async def paste_text(text: str, restore_clipboard: bool = True):
     copied = await _copy_with_retry(text)
     if not copied:
         logger.warning("放弃发送 Ctrl+V：未能将目标文本写入剪贴板")
-        return
+        return False
     logger.debug(f"已复制文本到剪贴板，长度: {len(text)}")
 
     try:
         await asyncio.sleep(0.02)
-        await send_paste_shortcut()
+        if check is not None and not await check():
+            return False
+        if await send_paste_shortcut(check) is False:
+            return False
         logger.debug("已发送粘贴命令 (Ctrl+V)")
+        return True
     finally:
         # 还原剪贴板（给目标应用异步读取剪贴板留出足够窗口）
-        if restore_clipboard and original:
+        if restore_clipboard and (original or originally_empty):
             await asyncio.sleep(0.15)
-            if await _copy_with_retry(original):
-                logger.debug("剪贴板已恢复")
+            if safe_paste() == text:
+                if original:
+                    await _copy_with_retry(original)
+                elif originally_empty:
+                    pyclip.clear()

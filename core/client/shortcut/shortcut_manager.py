@@ -47,6 +47,8 @@ class ShortcutManager:
         """
         self.app = app
         self.shortcuts = shortcuts
+        self._waiter = app.output.waiter
+        self._left_down = None
 
         # 监听器
         self.keyboard_listener: Optional[keyboard.Listener] = None
@@ -98,6 +100,8 @@ class ShortcutManager:
             if msg not in KEYBOARD_MESSAGES:
                 return True
 
+            if self._waiter and data.vkCode == 0x1B and msg in KEY_DOWN_MESSAGES:
+                self.app.loop.call_soon_threadsafe(self._waiter.cancel)
             key_name = KeyMapper.vk_to_name(data.vkCode)
 
             # 防自捕获检查
@@ -129,6 +133,18 @@ class ShortcutManager:
     def create_mouse_filter(self):
         """创建鼠标事件过滤器"""
         def win32_event_filter(msg, data):
+            # 低级钩子内不做 UIA 调用、等待或拦截。忽略模拟点击和拖动。
+            if self._waiter and msg in (0x201, 0x202) and not (data.flags & 1):
+                point = (data.pt.x, data.pt.y)
+                if msg == 0x201:
+                    self._left_down = point
+                else:
+                    start, self._left_down = self._left_down, None
+                    if (start and abs(start[0] - point[0]) <= 4 and abs(start[1] - point[1]) <= 4
+                            and (self._waiter.pending or self._waiter.preparing)):
+                        self.app.loop.call_soon_threadsafe(self._waiter.on_click, point)
+                return True
+
             # 只处理 XBUTTON 消息
             if msg not in MOUSE_MESSAGES:
                 return True
@@ -254,7 +270,7 @@ class ShortcutManager:
         has_keyboard = any(s.type == 'keyboard' for s in self.shortcuts if s.enabled)
         has_mouse = any(s.type == 'mouse' for s in self.shortcuts if s.enabled)
 
-        if has_keyboard:
+        if has_keyboard or self._waiter:
             if self.keyboard_listener and self.keyboard_listener.is_alive():
                 logger.debug("键盘监听器已在运行，跳过启动")
             else:
@@ -264,7 +280,7 @@ class ShortcutManager:
                 self.keyboard_listener.start()
                 logger.info("键盘监听器已启动")
 
-        if has_mouse:
+        if has_mouse or self._waiter:
             if self.mouse_listener and self.mouse_listener.is_alive():
                 logger.debug("鼠标监听器已在运行，跳过启动")
             else:

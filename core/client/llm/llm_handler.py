@@ -203,7 +203,7 @@ class LLMHandler:
             matched_hotwords: 潜在热词列表
         """
         import time
-        from .llm_output_typing import handle_typing_mode, output_text
+        from .llm_output_typing import handle_typing_mode
         from .llm_output_toast import handle_toast_mode
         from core.client.output.text_output import TextOutput
 
@@ -218,7 +218,7 @@ class LLMHandler:
         if not role_config:
 
             # 打字输出
-            await output_text(text, paste)
+            await self.app.output.output(text, paste)
             
             # 更新全局状态并 UDP 广播
             self.app.state.set_output_text(text)
