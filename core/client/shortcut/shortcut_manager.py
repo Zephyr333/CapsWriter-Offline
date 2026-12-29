@@ -101,7 +101,7 @@ class ShortcutManager:
                 return True
 
             if self._waiter and data.vkCode == 0x1B and msg in KEY_DOWN_MESSAGES:
-                self.app.loop.call_soon_threadsafe(self._waiter.cancel)
+                self.app.loop.call_soon_threadsafe(self._waiter.cancel, "esc")
             key_name = KeyMapper.vk_to_name(data.vkCode)
 
             # 防自捕获检查

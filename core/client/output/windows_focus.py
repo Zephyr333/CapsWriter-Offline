@@ -1,5 +1,6 @@
 """Windows 焦点探测。只读控件元数据，不读取输入框内容。"""
 import ctypes as C
+import threading
 from ctypes import wintypes as W
 from contextlib import ExitStack
 from uuid import UUID
@@ -57,6 +58,65 @@ _NON_INPUT_CONTROL_TYPES = {
     50021, 50022, 50023, 50024, 50027, 50031, 50034, 50035,
     50037, 50038, 50039, 50040,
 }
+
+_CONTROL_TYPE_NAMES = {
+    50000: "Button",
+    50001: "Calendar",
+    50002: "CheckBox",
+    50003: "ComboBox",
+    50004: "Edit",
+    50005: "Hyperlink",
+    50006: "Image",
+    50007: "ListItem",
+    50008: "List",
+    50009: "Menu",
+    50010: "MenuBar",
+    50011: "MenuItem",
+    50012: "ProgressBar",
+    50013: "RadioButton",
+    50014: "ScrollBar",
+    50015: "Slider",
+    50016: "Spinner",
+    50017: "StatusBar",
+    50018: "Tab",
+    50019: "TabItem",
+    50020: "Text",
+    50021: "ToolBar",
+    50022: "ToolTip",
+    50023: "Tree",
+    50024: "TreeItem",
+    50025: "Custom",
+    50026: "Group",
+    50027: "Thumb",
+    50028: "DataGrid",
+    50029: "DataItem",
+    50030: "Document",
+    50031: "SplitButton",
+    50032: "Window",
+    50033: "Pane",
+    50034: "Header",
+    50035: "HeaderItem",
+    50036: "Table",
+    50037: "TitleBar",
+    50038: "Separator",
+    50039: "SemanticZoom",
+    50040: "AppBar",
+}
+
+_last_reason = threading.local()
+
+
+def _set_reason(reason):
+    _last_reason.value = reason
+
+
+def last_reject_reason():
+    return getattr(_last_reason, "value", "")
+
+
+def _ct_label(control_type):
+    name = _CONTROL_TYPE_NAMES.get(control_type)
+    return f"{name}({control_type})" if name else str(control_type)
 
 
 class _GuiInfo(C.Structure):
@@ -213,20 +273,31 @@ def _read_text_readonly(stack, element):
         return None
 
 
+def _uia_reject_reason(control_type, has_focus, is_enabled, is_password,
+                       value_readonly, aria_properties, text_readonly):
+    """基于黑名单返回拒绝原因字符串；允许输入时返回 None。"""
+    if not has_focus:
+        return "uia_no_focus"
+    if not is_enabled:
+        return "uia_disabled"
+    if is_password:
+        return "uia_password"
+    if control_type in _NON_INPUT_CONTROL_TYPES:
+        return f"uia_non_input:{_ct_label(control_type)}"
+    if value_readonly is not None:
+        return f"uia_value_readonly:{_ct_label(control_type)}" if bool(value_readonly) else None
+    if _aria_readonly(aria_properties):
+        return f"uia_aria_readonly:{_ct_label(control_type)}"
+    if text_readonly is True:
+        return f"uia_text_readonly:{_ct_label(control_type)}"
+    return None
+
+
 def _evaluate_uia_element(control_type, has_focus, is_enabled, is_password,
                           value_readonly, aria_properties, text_readonly):
     """基于黑名单评估 UIA 元素是否允许输入。返回 False 表示明确拒绝，True 表示放行。"""
-    if not has_focus or not is_enabled or is_password:
-        return False
-    if control_type in _NON_INPUT_CONTROL_TYPES:
-        return False
-    if value_readonly is not None:
-        return not bool(value_readonly)
-    if _aria_readonly(aria_properties):
-        return False
-    if text_readonly is True:
-        return False
-    return True
+    return _uia_reject_reason(control_type, has_focus, is_enabled, is_password,
+                              value_readonly, aria_properties, text_readonly) is None
 
 
 def _uia():
@@ -260,8 +331,10 @@ def _uia():
                     and control_type not in _NON_INPUT_CONTROL_TYPES
                     and value_readonly is None and not _aria_readonly(aria_properties)):
                 text_readonly = _read_text_readonly(stack, element)
-            if not _evaluate_uia_element(control_type, has_focus, is_enabled, is_password,
-                                         value_readonly, aria_properties, text_readonly):
+            reason = _uia_reject_reason(control_type, has_focus, is_enabled, is_password,
+                                        value_readonly, aria_properties, text_readonly)
+            if reason is not None:
+                _set_reason(reason)
                 return _DENY
             return _runtime_id(element) or f"uia:{control_type}"
     except OSError:
@@ -286,35 +359,52 @@ def detect_target(point=None):
 
 def _detect(point):
     """返回 (前台窗口, 焦点 HWND, 控件标识)。明确不可输入时返回 None，无法确认时放行。"""
+    _set_reason("")
     windows = _windows()
     if not windows:
+        _set_reason("no_focus_window")
         return None
     active, focus = windows
     if not user.IsWindowEnabled(focus) or not user.IsWindowVisible(focus):
+        _set_reason("window_disabled_or_hidden")
         return None
     active_cls = _class_name(active)
     focus_cls = _class_name(focus)
-    if (active_cls in _SHELL_CLASSES or focus_cls in _SHELL_CLASSES
-            or focus_cls in _NON_INPUT_WIN32_CLASSES):
+    if active_cls in _SHELL_CLASSES or focus_cls in _SHELL_CLASSES:
+        _set_reason(f"shell_window:{active_cls if active_cls in _SHELL_CLASSES else focus_cls}")
+        return None
+    if focus_cls in _NON_INPUT_WIN32_CLASSES:
+        _set_reason(f"win32_non_input:{focus_cls}")
         return None
     if point is not None:
         hit = user.WindowFromPhysicalPoint(W.POINT(*point))
         if not hit or user.GetAncestor(hit, 2) != active:
+            _set_reason("click_outside_window")
             return None
         if _is_non_client_click(hit, active, point):
+            _set_reason("non_client_click")
             return None
     if focus_cls == "edit" or focus_cls.startswith("richedit"):
         if point is not None and hit != focus:
+            _set_reason("win32_edit_miss")
             return None
         if user.GetWindowLongW(focus, -16) & (0x800 | 0x20):  # ES_READONLY | ES_PASSWORD
+            _set_reason("win32_readonly_or_password")
             return None
         mask = C.c_size_t()
         if not user.SendMessageTimeoutW(focus, 0xD2, 0, 0, 2, 40, C.byref(mask)) or mask.value:
+            _set_reason("win32_readonly_or_password")
             return None  # EM_GETPASSWORDCHAR
         identity = focus_cls
     else:
         uia_result = _uia()
         if uia_result is _DENY:
+            if not last_reject_reason():
+                _set_reason("uia_denied")
             return None
         identity = uia_result if uia_result is not None else (focus_cls or "window")
-    return (*windows, identity) if windows == _windows() else None
+    if windows != _windows():
+        _set_reason("focus_changed_during_probe")
+        return None
+    _set_reason("ok")
+    return (*windows, identity)

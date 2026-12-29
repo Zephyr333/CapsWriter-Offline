@@ -196,6 +196,57 @@ class WaitingTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.08)
         self.assertFalse(self.sent)
 
+    async def test_same_target_and_fresh_immediate_skip_redundant_probe(self):
+        self.assertTrue(gate._same_target((1, 2, (3, 4)), (1, 2, (3, 4))))
+        self.assertFalse(gate._same_target((1, 2, (3, 4)), (1, 3, (3, 4))))
+        self.assertFalse(gate._same_target((1, 2, (3, 4)), (2, 2, (3, 4))))
+        self.assertTrue(gate._same_target((1, 2, (3, 4)), (1, 2, "chrome_widgetwin_1")))
+        self.assertTrue(gate._same_target((1, 2, "chrome_widgetwin_1"), (1, 2, (3, 4))))
+        self.assertFalse(gate._same_target((1, 2, (3, 4)), (1, 2, (8, 9))))
+
+        calls = []
+        self.focus = self.target
+        self.probe = lambda pt=None: (calls.append(pt), self.focus)[1]
+        await self.output.output("即刻")
+        await asyncio.sleep(.03)
+        self.assertEqual(self.sent, [("即刻", False)])
+        # begin() 探测一次，即刻输出跳过紧随其后的重复探测（仅后续 auto-enter 复核）
+        self.assertGreaterEqual(len(calls), 1)
+        self.assertEqual(calls[0], None)
+
+        # 即刻输出但目标已失焦/回退为字符串时，在 _flush() 里仍放行而非误扣
+        calls.clear()
+        self.sent.clear()
+        self.wait.pending = "回退放行"
+        self.wait.target = (1, 2, (3, 4))
+        self.wait.target_at = time.monotonic() - 1.0  # 强制走 _flush() check()
+        self.wait.deferred = True
+        self.wait.epoch += 1
+        self.probe = lambda pt=None: (calls.append(pt), (1, 2, "chrome_widgetwin_1"))[1]
+        await self.wait._flush(self.wait.epoch)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.sent, [("回退放行", False)])
+
+    async def test_defer_info_logs_privacy_safe(self):
+        secret = "绝密语音内容不要写进日志"
+        with self.assertLogs(gate.logger.name, level="INFO") as cm:
+            with patch.object(gate, "last_reject_reason", lambda: "uia_value_readonly:Document(50030)"):
+                await self.output.output(secret)
+            await self.output.output("第二句")
+            self.keys(0x100, SimpleNamespace(vkCode=0x1B))
+            await asyncio.sleep(.01)
+            Config.wait_for_input_timeout = .04
+            await self.output.output("第三句")
+            await asyncio.sleep(.08)
+        joined = "\n".join(cm.output)
+        self.assertNotIn(secret, joined)
+        self.assertNotIn("第二句", joined)
+        self.assertNotIn("第三句", joined)
+        self.assertIn("uia_value_readonly:Document(50030)", joined)
+        self.assertIn("已有待输入内容", joined)
+        self.assertIn("已取消等待输入 (esc)", joined)
+        self.assertIn("已取消等待输入 (timeout)", joined)
+
 
 class FocusPolicyTests(unittest.TestCase):
     def test_aria_readonly(self):
@@ -370,6 +421,58 @@ class FocusPolicyTests(unittest.TestCase):
         with patch.object(wf.user, "SendMessageTimeoutW", make_sender({20: (1, transparent), 10: (0, 0)})):
             self.assertFalse(wf._is_non_client_click(20, 10, (100, 200)))
         self.assertEqual(calls, [20, 10])
+
+    def test_reject_reasons(self):
+        self.assertEqual(
+            wf._uia_reject_reason(50000, True, True, False, None, None, None),
+            "uia_non_input:Button(50000)",
+        )
+        self.assertEqual(
+            wf._uia_reject_reason(50030, True, True, False, True, None, None),
+            "uia_value_readonly:Document(50030)",
+        )
+        self.assertEqual(
+            wf._uia_reject_reason(50026, True, True, False, None, "readonly=true", None),
+            "uia_aria_readonly:Group(50026)",
+        )
+        self.assertEqual(
+            wf._uia_reject_reason(50030, True, True, False, None, None, True),
+            "uia_text_readonly:Document(50030)",
+        )
+        self.assertEqual(
+            wf._uia_reject_reason(50004, True, True, True, False, None, False),
+            "uia_password",
+        )
+        self.assertEqual(
+            wf._uia_reject_reason(50004, True, False, False, False, None, False),
+            "uia_disabled",
+        )
+        self.assertEqual(
+            wf._uia_reject_reason(50004, False, True, False, False, None, False),
+            "uia_no_focus",
+        )
+        self.assertIsNone(
+            wf._uia_reject_reason(50003, True, True, False, False, "multiline=true", None)
+        )
+
+        classes = {10: "progman", 20: "progman"}
+        with patch.object(wf, "_windows", lambda: (10, 20)), \
+                patch.object(wf.user, "IsWindowEnabled", lambda h: 1), \
+                patch.object(wf.user, "IsWindowVisible", lambda h: 1), \
+                patch.object(wf, "_class_name", lambda h: classes[h]), \
+                patch.object(wf.user, "WindowFromPhysicalPoint", lambda pt: 20), \
+                patch.object(wf.user, "GetAncestor", lambda h, f: 10):
+            self.assertIsNone(wf._detect(None))
+            self.assertEqual(wf.last_reject_reason(), "shell_window:progman")
+
+            classes[10], classes[20] = "cabinetwclass", "syslistview32"
+            self.assertIsNone(wf._detect(None))
+            self.assertEqual(wf.last_reject_reason(), "win32_non_input:syslistview32")
+
+            classes[10], classes[20] = "chrome_widgetwin_1", "chrome_widgetwin_1"
+            with patch.object(wf, "_is_non_client_click", lambda h, a, p: True):
+                self.assertIsNone(wf._detect((100, 10)))
+                self.assertEqual(wf.last_reject_reason(), "non_client_click")
 
 
 if __name__ == "__main__":

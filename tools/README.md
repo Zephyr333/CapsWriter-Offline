@@ -31,7 +31,7 @@ python -B tools/test_local_patches.py
 python -B tools/test_input_waiter.py
 ```
 
-第二条命令共 13 项测试，模拟焦点、点击、按键和剪贴板，检查追加、超时、取消、防重复、焦点变化、AI 输出，以及黑名单优先的 Windows 焦点策略（壳层/Win32/UIA 黑名单、`HTTRANSPARENT` 父窗口回退、COM `RPC_E_CHANGED_MODE` 处理）。它不会向桌面应用发送文字。实际控件识别和显示缩放需要按[更新维护手册](../更新维护手册.md)另行验证。
+第二条命令共 16 项测试，模拟焦点、点击、按键和剪贴板，检查追加、超时、取消、防重复、焦点变化、AI 输出、同窗口二次复核容错（`_same_target`）、隐私安全 `INFO` 截留原因日志，以及黑名单优先的 Windows 焦点策略（壳层/Win32/UIA 黑名单、`HTTRANSPARENT` 父窗口回退、COM `RPC_E_CHANGED_MODE` 处理）。它不会向桌面应用发送文字。实际控件识别和显示缩放需要按[更新维护手册](../更新维护手册.md)另行验证。
 
 ## 封版打包
 

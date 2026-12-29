@@ -7,7 +7,7 @@ import keyboard
 from config_client import ClientConfig as Config
 from core.tools.asyncio_to_thread import to_thread
 from core.tools.window_detector import get_active_window_info
-from .windows_focus import detect_target, still_focused
+from .windows_focus import detect_target, last_reject_reason, still_focused
 
 logger = logging.getLogger(__name__)
 
@@ -23,13 +23,29 @@ def _join(left, right):
     return left + separator + right
 
 
-def _probe(point=None):
+def _same_target(expected, current):
+    if not expected or not current or expected[:2] != current[:2]:
+        return False
+    if expected[2] == current[2]:
+        return True
+    # 同一窗口/焦点 HWND 下，若有一侧因 UIA 超时退化为类名或字符串标识，不视为切换控件。
+    return not (isinstance(expected[2], tuple) and isinstance(current[2], tuple))
+
+
+def _probe_with_reason(point=None):
     try:
-        return detect_target(point)
+        target = detect_target(point)
     except OSError as exc:
         # 控件已销毁、跨权限访问失败、UIA 提供程序暂时无响应等。
         logger.debug("无法确认输入焦点: %s", exc)
-        return None
+        return None, f"os_error:{exc}"
+    if target is None:
+        return None, last_reject_reason() or "unknown"
+    return target, "ok"
+
+
+def _probe(point=None):
+    return _probe_with_reason(point)[0]
 
 
 class InputWaiter:
@@ -40,6 +56,7 @@ class InputWaiter:
         self.write = write
         self.pending = ""
         self.target = None
+        self.target_at = 0.0
         self.preparing = False
         self.deferred = False
         self.epoch = 0
@@ -49,7 +66,9 @@ class InputWaiter:
         self.lock = asyncio.Lock()
         self.closed = False
 
-    def cancel(self):
+    def cancel(self, reason="cancel"):
+        if self.pending:
+            logger.info("已取消等待输入 (%s)", reason)
         self.epoch += 1
         self.pending = ""
         self.preparing = False
@@ -57,14 +76,14 @@ class InputWaiter:
 
     def close(self):
         self.closed = True
-        self.cancel()
+        self.cancel("close")
 
     def _renew(self):
         if self.timer:
             self.timer.cancel()
         seconds = float(getattr(Config, "wait_for_input_timeout", 30))
         self.deadline = time.monotonic() + seconds
-        self.timer = self.loop.call_later(seconds, self.cancel)
+        self.timer = self.loop.call_later(seconds, self.cancel, "timeout")
 
     def _valid(self, epoch):
         return (not self.closed and self.epoch == epoch
@@ -78,22 +97,27 @@ class InputWaiter:
 
     async def _begin(self):
         if self.deadline and time.monotonic() >= self.deadline:
-            self.cancel()
+            self.cancel("timeout")
         if not self.pending:
             self.epoch += 1
         epoch = self.epoch
         self.preparing = True
         if self.pending:
+            remaining = max(0.0, self.deadline - time.monotonic()) if self.deadline else 0.0
+            logger.info("语音等待输入: 已有待输入内容(剩余%.1fs)，追加并等待点击", remaining)
             self._renew()
         else:
             self.target = None
+            self.target_at = 0.0
             self.deferred = False
             click_id = self.click_id
-            target = await to_thread(_probe)
+            target, reason = await to_thread(_probe_with_reason)
             if self._valid(epoch) and self.click_id == click_id:
                 self.target = target
+                self.target_at = time.monotonic() if target else 0.0
                 self.deferred = target is None
                 if self.deferred:
+                    logger.info("语音等待输入: 当前焦点不可输入 (%s)", reason)
                     self._renew()
         return epoch
 
@@ -102,22 +126,27 @@ class InputWaiter:
             return
         self.click_id += 1
         self.target = None
+        self.target_at = 0.0
         self.loop.create_task(self._clicked(point, self.epoch, self.click_id))
 
     async def _clicked(self, point, epoch, click_id):
         # 鼠标钩子可能比目标应用先收到消息，首次未命中时短暂重试。
+        last_reason = ""
         for pause in (0, 0.02, 0.04):
             if pause:
                 await asyncio.sleep(pause)
             if not self._valid(epoch) or click_id != self.click_id:
                 return
-            target = await to_thread(_probe, point)
+            target, last_reason = await to_thread(_probe_with_reason, point)
             if not self._valid(epoch) or click_id != self.click_id:
                 return
             if target and still_focused(target):
                 self.target = target
+                self.target_at = time.monotonic()
                 await self._flush(epoch)
                 return
+        if self._valid(epoch) and click_id == self.click_id and self.pending:
+            logger.info("等待输入期间点击未触发: %s", last_reason or "focus_not_ready")
 
     async def finish(self, text, epoch):
         if not self._valid(epoch):
@@ -134,6 +163,7 @@ class InputWaiter:
 
     def _idle(self):
         self.target = None
+        self.target_at = 0.0
         self.deferred = False
         self.click_id += 1
         if self.timer:
@@ -147,14 +177,35 @@ class InputWaiter:
             if not self.pending or not target or not self._valid(epoch):
                 return
 
+            recheck_reason = [""]
+
             def valid():
                 return (self._valid(epoch) and self.click_id == click_id
                         and still_focused(target))
 
             async def check():
-                return valid() and await to_thread(_probe) == target and valid()
+                if not valid():
+                    recheck_reason[0] = "focus_or_epoch_changed"
+                    return False
+                current, reason = await to_thread(_probe_with_reason)
+                if not _same_target(target, current):
+                    recheck_reason[0] = (
+                        reason if current is None else f"target_changed:{target[2]}->{current[2]}"
+                    )
+                    return False
+                if not valid():
+                    recheck_reason[0] = "focus_or_epoch_changed"
+                    return False
+                return True
 
-            if await check():
+            fresh_immediate = (
+                not self.deferred and self.target_at and (time.monotonic() - self.target_at) < 0.05
+            )
+            ready = valid() if fresh_immediate else await check()
+            if not ready and not recheck_reason[0]:
+                recheck_reason[0] = "focus_or_epoch_changed"
+
+            if ready:
                 app = get_active_window_info().get("process_name", "").lower()
                 paste = Config.paste or any(app == name.lower() for name in Config.paste_apps)
                 text, self.pending = self.pending, ""
@@ -173,6 +224,8 @@ class InputWaiter:
                 if not self._valid(epoch):
                     return
                 if sent:
+                    if deferred:
+                        logger.info("等待输入已触发上屏")
                     if not deferred and valid():
                         self._schedule_enter(app, target, epoch)
                     if not self.pending and not self.preparing:
@@ -180,7 +233,12 @@ class InputWaiter:
                     return
                 self.pending = _join(text, self.pending)
             if self._valid(epoch) and self.click_id == click_id:
+                logger.info(
+                    "语音上屏前焦点复核未通过，转为等待点击 (%s)",
+                    recheck_reason[0] or "write_aborted",
+                )
                 self.target = None
+                self.target_at = 0.0
                 self.deferred = True
                 if not self.timer:
                     self._renew()
@@ -189,7 +247,7 @@ class InputWaiter:
         async def send(delay):
             await asyncio.sleep(delay)
             if (self._valid(epoch) and not self.pending and not self.preparing
-                    and await to_thread(_probe) == target and still_focused(target)
+                    and _same_target(target, await to_thread(_probe)) and still_focused(target)
                     and self._valid(epoch)):
                 keyboard.press_and_release("enter")
 
@@ -201,14 +259,16 @@ class InputWaiter:
     def stream_allowed(self, epoch, target):
         """在润色工作线程检查每次写入。流式输出开始后不跨控件续写。"""
         return (self._valid(epoch) and self.target == target and still_focused(target)
-                and _probe() == target and self._valid(epoch) and self.target == target)
+                and _same_target(target, _probe()) and self._valid(epoch) and self.target == target)
 
     def keep_remainder(self, epoch, text):
         """流式写入中途失焦，只保留还没有发出的部分，等下一次明确点击。"""
         if self._valid(epoch):
+            logger.info("流式输出中途失焦，剩余内容转为等待点击")
             self.preparing = False
             self.deferred = True
             self.target = None
+            self.target_at = 0.0
             self.pending = text
             self._renew()
 
